@@ -103,6 +103,8 @@ const Sidebar = ({ activeMenu, setActiveMenu, notifCount, setNotifCount, filterT
           <LuLayoutDashboard style={{ fontSize: '1.35rem', flexShrink: 0 }} />
           {isSidebarOpen && <span>Tableau de bord</span>}
         </li>
+
+        <hr style={{ border: 'none', borderTop: '1px solid #e0e0e0', margin: '8px 12px' }} />
         
         <li 
           className={`sidebar-item ${activeMenu === 'liste_apprenants' ? 'active' : ''}`} 
@@ -121,6 +123,8 @@ const Sidebar = ({ activeMenu, setActiveMenu, notifCount, setNotifCount, filterT
           <LuCalendar style={{ fontSize: '1.2rem', color: '#5f6368', flexShrink: 0 }} />
           {isSidebarOpen && <span>Note des apprenants</span>}
         </li>
+
+        <hr style={{ border: 'none', borderTop: '1px solid #e0e0e0', margin: '8px 12px' }} />
 
         <li 
           className={`sidebar-item ${activeMenu === 'liste_demandes' ? 'active' : ''}`} 
@@ -161,7 +165,15 @@ const Sidebar = ({ activeMenu, setActiveMenu, notifCount, setNotifCount, filterT
         </li>
 
         {isSidebarOpen && sousMenuOuvert && (
-          <ul style={{ listStyle: 'none', paddingLeft: '2.5rem', background: '#f8f9fa' }}>
+          <ul style={{
+            listStyle: 'none',
+            margin: '4px 0 8px 22px',
+            paddingLeft: '12px',
+            borderLeft: '1.5px solid #dadce0',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '4px'
+          }}>
             <li 
               className={`sidebar-item sub-item ${activeMenu === 'traitement_attestation' ? 'active' : ''}`} 
               onClick={() => { setFilterType('ATTESTATION'); setActiveMenu('traitement_attestation'); }}
@@ -174,6 +186,29 @@ const Sidebar = ({ activeMenu, setActiveMenu, notifCount, setNotifCount, filterT
                 </span>
               )}
             </li>
+            <li 
+              className={`sidebar-item sub-item ${activeMenu === 'traitement_releve_notes' ? 'active' : ''}`} 
+              onClick={() => { setFilterType(''); setActiveMenu('traitement_releve_notes'); }}
+              style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '8px 12px', fontSize: '0.85rem', cursor: 'pointer', whiteSpace: 'nowrap' }}
+            >
+              <span>📜 Traitement relevé de notes</span>
+              {(() => {
+                const sourceDemandes = typeof listeDemandes !== 'undefined' ? listeDemandes : (typeof demandes !== 'undefined' ? demandes : []);
+                const nbReleves = sourceDemandes.filter((d) => {
+                  const doc = String(d.type_document || d.document || '').toUpperCase();
+                  const st = String(d.statut || '').toUpperCase();
+                  return (doc.includes('RELEVE') || doc.includes('NOTE')) && (st === 'EN_TRAITEMENT' || st === 'EN_COURS');
+                }).length;
+
+                return nbReleves > 0 ? (
+                  <span style={{ backgroundColor: '#3182ce', color: 'white', fontSize: '0.7rem', fontWeight: 'bold', padding: '1px 6px', borderRadius: '8px' }}>
+                    {nbReleves}
+                  </span>
+                ) : null;
+              })()}
+            </li>
+            
+
             <li 
               className={`sidebar-item sub-item ${activeMenu === 'traitement_diplome' ? 'active' : ''}`} 
               onClick={() => { setFilterType('DIPLOME'); setActiveMenu('traitement_diplome'); }}
@@ -188,6 +223,9 @@ const Sidebar = ({ activeMenu, setActiveMenu, notifCount, setNotifCount, filterT
             </li>
           </ul>
         )}
+
+        <hr style={{ border: 'none', borderTop: '1px solid #e0e0e0', margin: '8px 12px' }} />
+
         <li 
           className={`sidebar-item ${activeMenu === 'liste_etablissements' ? 'active' : ''}`} 
           onClick={() => setActiveMenu('liste_etablissements')}
@@ -252,7 +290,15 @@ const Sidebar = ({ activeMenu, setActiveMenu, notifCount, setNotifCount, filterT
         </li>
 
         {isSidebarOpen && champOuvert && (
-          <ul style={{ listStyle: 'none', paddingLeft: '2.5rem', background: '#f8f9fa' }}>
+          <ul style={{
+            listStyle: 'none',
+            margin: '4px 0 8px 22px',
+            paddingLeft: '12px',
+            borderLeft: '1.5px solid #dadce0',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '4px'
+          }}>
             <li 
               className={`sidebar-item sub-item ${activeMenu === 'liste_secteurs' ? 'active' : ''}`} 
               onClick={() => setActiveMenu('liste_secteurs')}
@@ -282,6 +328,7 @@ const Sidebar = ({ activeMenu, setActiveMenu, notifCount, setNotifCount, filterT
           </ul>
         )}
 
+        <hr style={{ border: 'none', borderTop: '1px solid #e0e0e0', margin: '8px 12px' }} />
 
         <li 
           className={`sidebar-item ${activeMenu === 'resultat_etablissement' ? 'active' : ''}`}
@@ -301,23 +348,9 @@ const Sidebar = ({ activeMenu, setActiveMenu, notifCount, setNotifCount, filterT
           <span>Résultat par Etablissement</span>
         </li>
 
-        <li 
-          className="sidebar-item" 
-          onClick={() => navigate('/saisie-notes')} 
-          style={{ 
-            display: 'flex', 
-            alignItems: 'center', 
-            justifyContent: isSidebarOpen ? 'flex-start' : 'center',
-            gap: '12px', 
-            padding: '10px 1.5rem', 
-            cursor: 'pointer', 
-            color: '#5f6368',
-            whiteSpace: 'nowrap'
-          }}
-        >
-          <LuCalendar style={{ fontSize: '1.2rem', color: '#5f6368', flexShrink: 0 }} />
-          {isSidebarOpen && <span>Examens & Centres</span>}
-        </li>
+        
+
+        <hr style={{ border: 'none', borderTop: '1px solid #e0e0e0', margin: '8px 12px' }} />
         
         <li 
           className={`sidebar-item ${activeMenu === 'historique' ? 'active' : ''}`} 

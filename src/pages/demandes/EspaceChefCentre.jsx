@@ -207,7 +207,7 @@ const EspaceChefCentre = () => {
     <div style={{ padding: '30px', maxWidth: '900px', margin: '0 auto', fontFamily: "'Poppins', sans-serif" }}>
       <div style={{ backgroundColor: '#99da99', color: 'white', padding: '20px', borderRadius: '8px', marginBottom: '25px' }}>
         <img src={logoDretfp} alt="Logo" style={{ width: '35px', height: '34px', borderRadius: '4px' }} />
-        <span style={{ fontWeight: 'bold', color: 'white', fontSize: '1.15rem', whiteSpace: 'nowrap' }}>__CHEF DE CENTRE CAS DE LA DRETFP AMORON'I MANIA__</span>
+        <span style={{ fontWeight: 'bold', color: 'white', fontSize: '1.15rem', whiteSpace: 'nowrap' }}><p>__CHEF DE CENTRE CAS DE LA DRETFP AMORON'I MANIA__</p></span>
         <p>Session d'Examen — Transmission sécurisée des fiches candidats vers la DRETFP centrale</p>
       </div>
 

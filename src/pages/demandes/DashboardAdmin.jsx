@@ -39,6 +39,9 @@ const DashboardAdmin = () => {
     }, [activeMenu]);
 
 
+  const [openStatutApprenantId, setOpenStatutApprenantId] = useState(null);
+
+  const [secteurEtabsCoches, setSecteurEtabsCoches] = useState([]);
 
   const [listeEtablissements, setListeEtablissements] = useState([]);
   const [listeSecteurs, setListeSecteurs] = useState([]);
@@ -104,6 +107,64 @@ const DashboardAdmin = () => {
 
     return () => clearInterval(intervalle); 
   }, []);
+
+  const verifierApprenantsAvecMention = () => {
+    const sansMention = (apprenantsCoches || []).filter((item) => {
+      const candidat = typeof item === 'object'
+        ? item
+        : (apprenants || []).find((a) => (a.id_apprenant ?? a.id) === item);
+      return !candidat || !candidat.mention || String(candidat.mention).trim() === '';
+    });
+
+    if (sansMention.length > 0) {
+      alert("⚠️ Action bloquée : Certains apprenants cochés ont encore leur Mention vide. Veuillez d'abord importer leurs notes.");
+      return false;
+    }
+    return true;
+  };
+
+  const [dossiersSessionsOuverts, setDossiersSessionsOuverts] = useState({});
+
+  const toggleDossierSession = (cleSession) => {
+    setDossiersSessionsOuverts((prev) => ({
+      ...prev,
+      [cleSession]: !prev[cleSession]
+    }));
+  };
+  const handleSupprimerNotesSession = async (e, nomExamen, nomSession, listeCandidatsSession) => {
+    e.stopPropagation(); 
+
+    const idsCandidats = listeCandidatsSession
+      .map((app) => Number(app.id_apprenant ?? app.id))
+      .filter(Boolean);
+
+    if (idsCandidats.length === 0) return;
+
+    if (!window.confirm(`⚠️ Voulez-vous vraiment supprimer toutes les notes de l'examen "${nomExamen}" — Session "${nomSession}" (${idsCandidats.length} candidat(s)) ?\n\nLa mention de ces apprenants redeviendra vide.`)) {
+      return;
+    }
+
+    try {
+      await API.post('/apprenants/notes/supprimer-session', {
+        ids_apprenants: idsCandidats
+      });
+
+      if (selectedApprenantNote) {
+        const idActuel = Number(selectedApprenantNote.id_apprenant ?? selectedApprenantNote.id);
+        if (idsCandidats.includes(idActuel)) {
+          setSelectedApprenantNote(null);
+        }
+      }
+
+      await chargerIdsApprenantsAvecNotes();
+      if (typeof chargerApprenants === 'function') await chargerApprenants();
+    } catch (err) {
+      console.error("Erreur suppression session :", err);
+      alert(err.response?.data?.detail || "❌ Impossible de supprimer les notes de cette session.");
+    }
+  };
+
+
 
   const [docsConsultesParEtab, setDocsConsultesParEtab] = useState(() => {
     const saved = localStorage.getItem('dretfp_docs_consultes');
@@ -195,6 +256,16 @@ const DashboardAdmin = () => {
     }
   };
 
+  const [dossiersExamensOuverts, setDossiersExamensOuverts] = useState({});
+
+  const toggleDossierExamen = (nomExamen) => {
+    setDossiersExamensOuverts((prev) => ({
+      ...prev,
+      [nomExamen]: !prev[nomExamen]
+    }));
+  };
+
+
   const handleImporterNotesExcel = async (e) => {
     e.preventDefault();
     if (!examenImportNotesId) {
@@ -253,7 +324,307 @@ const DashboardAdmin = () => {
     }
   }, [activeMenu]);
 
+const [searchReleveTexte, setSearchReleveTexte] = useState(''); 
+const [filterReleveExamen, setFilterReleveExamen] = useState(''); 
+const [filterReleveStatut, setFilterReleveStatut] = useState('');
 
+
+const [relevesCochesIds, setRelevesCochesIds] = useState([]); 
+
+const telechargerReleveNotesPDF = async (idApprenant, matricule = 'candidat', idDemande = null) => {
+  if (!idApprenant) {
+    alert("⚠️ Identifiant de l'apprenant introuvable dans le registre.");
+    return;
+  }
+
+  try {
+    const response = await API.get(`/apprenants/${idApprenant}/releve-notes/pdf`, {
+      responseType: 'blob'
+    });
+
+    const blobUrl = window.URL.createObjectURL(new Blob([response.data], { type: 'application/pdf' }));
+    const link = document.createElement('a');
+    link.href = blobUrl;
+    link.setAttribute('download', `Releve_Notes_${matricule}.pdf`);
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.URL.revokeObjectURL(blobUrl);
+
+    marquerRelevesCommeEdites([idApprenant]);
+
+    if (idDemande) {
+      await API.put(`/demandes/changer-statut-diplome/${idDemande}?statut_cible=TERMINER`);
+      if (typeof chargerDemandes === 'function') await chargerDemandes();
+      if (typeof chargerListeDemandes === 'function') await chargerListeDemandes();
+    }
+  } catch (err) {
+    console.error("Erreur génération PDF relevé :", err);
+    alert(err.response?.data?.detail || "❌ Impossible de générer le PDF.");
+  }
+};
+
+const telechargerRelevesNotesGroupesPDF = async () => {
+  if (relevesCochesIds.length === 0) return;
+
+  try {
+    const response = await API.post('/apprenants/releves-notes/pdf-groupe', {
+      ids_apprenants: relevesCochesIds
+    }, { responseType: 'blob' });
+
+    const blobUrl = window.URL.createObjectURL(new Blob([response.data], { type: 'application/pdf' }));
+    const link = document.createElement('a');
+    link.href = blobUrl;
+    link.setAttribute('download', `Releves_Notes_Groupes_${relevesCochesIds.length}.pdf`);
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.URL.revokeObjectURL(blobUrl);
+
+    const sourceDemandes = typeof listeDemandes !== 'undefined' ? listeDemandes : (typeof demandes !== 'undefined' ? demandes : []);
+    const listeApp = typeof apprenants !== 'undefined' ? apprenants : [];
+
+    for (const idAppCoche of relevesCochesIds) {
+      const appObj = listeApp.find((a) => Number(a.id_apprenant ?? a.id) === Number(idAppCoche));
+      const matApp = String(appObj?.im || appObj?.im_apprenant || appObj?.matricule || '').trim().toUpperCase();
+      
+      const demTrouvee = sourceDemandes.find((d) => {
+        const doc = String(d.type_document || d.document || '').toUpperCase();
+        const matDem = String(d.im_apprenant || d.im || d.matricule || '').trim().toUpperCase();
+        return (doc.includes('RELEVE') || doc.includes('NOTE')) && (Number(d.id_apprenant) === Number(idAppCoche) || (matApp && matDem === matApp));
+      });
+
+      const idDem = demTrouvee?.id_demande ?? demTrouvee?.id;
+      if (idDem) {
+        await API.put(`/demandes/changer-statut-diplome/${idDem}?statut_cible=TERMINER`);
+      }
+    }
+
+    marquerRelevesCommeEdites(relevesCochesIds);
+    setRelevesCochesIds([]);
+
+    if (typeof chargerDemandes === 'function') await chargerDemandes();
+    if (typeof chargerListeDemandes === 'function') await chargerListeDemandes();
+  } catch (err) {
+    alert(err.response?.data?.detail || "❌ Erreur lors de la génération groupée des relevés PDF.");
+  }
+};
+
+const handleSupprimerTraitementReleve = async (demande, idApprenant) => {
+  const idDemande = demande?.id_demande ?? demande?.id;
+  if (!idDemande) return;
+
+  const estTermine = ['TERMINER', 'TERMINÉ'].includes(String(demande.statut || '').toUpperCase());
+  const messageConfirm = estTermine
+    ? "Archiver ce relevé déjà édité (le retirer de cette liste de traitement) ?"
+    : "Retirer cette demande de la liste de traitement et la renvoyer en attente ?";
+
+  if (!window.confirm(messageConfirm)) return;
+
+  const nouveauStatut = estTermine ? 'OBTENU' : 'EN_ATTENTE';
+
+  try {
+    await API.put(`/demandes/changer-statut-diplome/${idDemande}?statut_cible=${nouveauStatut}`);
+    if (idApprenant) {
+      setRelevesCochesIds((prev) => prev.filter((id) => Number(id) !== Number(idApprenant)));
+    }
+    if (typeof chargerDemandes === 'function') await chargerDemandes();
+    if (typeof chargerListeDemandes === 'function') await chargerListeDemandes();
+  } catch (err) {
+    console.error("Erreur retrait traitement relevé :", err);
+    alert(err.response?.data?.detail || "❌ Impossible de retirer cette ligne.");
+  }
+};
+
+const handleSupprimerTraitementsRelevesGroupes = async () => {
+  if (relevesCochesIds.length === 0) return;
+  if (!window.confirm(`⚠️ Retirer les ${relevesCochesIds.length} relevé(s) sélectionné(s) de la liste de traitement ?`)) {
+    return;
+  }
+
+  const sourceDemandes = typeof listeDemandes !== 'undefined' ? listeDemandes : (typeof demandes !== 'undefined' ? demandes : []);
+  const listeApp = typeof apprenants !== 'undefined' ? apprenants : [];
+  let nbTraites = 0;
+
+  for (const idAppCoche of relevesCochesIds) {
+    const appObj = listeApp.find((a) => Number(a.id_apprenant ?? a.id) === Number(idAppCoche));
+    const matApp = String(appObj?.im || appObj?.im_apprenant || appObj?.matricule || '').trim().toUpperCase();
+
+    const demTrouvee = sourceDemandes.find((d) => {
+      const doc = String(d.type_document || d.document || '').toUpperCase();
+      const matDem = String(d.im_apprenant || d.im || d.matricule || '').trim().toUpperCase();
+      const st = String(d.statut || '').toUpperCase();
+      return (doc.includes('RELEVE') || doc.includes('NOTE'))
+        && !['EN_ATTENTE', 'EN ATTENTE', 'OBTENU'].includes(st)
+        && (Number(d.id_apprenant) === Number(idAppCoche) || (matApp && matDem === matApp));
+    });
+
+    const idDem = demTrouvee?.id_demande ?? demTrouvee?.id;
+    if (idDem) {
+      const estTermine = ['TERMINER', 'TERMINÉ'].includes(String(demTrouvee.statut || '').toUpperCase());
+      const nouveauStatut = estTermine ? 'OBTENU' : 'EN_ATTENTE';
+      try {
+        await API.put(`/demandes/changer-statut-diplome/${idDem}?statut_cible=${nouveauStatut}`);
+        nbTraites++;
+      } catch (err) {
+        console.error(`Échec retrait demande ${idDem} :`, err);
+      }
+    }
+  }
+
+  setRelevesCochesIds([]);
+  if (typeof chargerDemandes === 'function') await chargerDemandes();
+  if (typeof chargerListeDemandes === 'function') await chargerListeDemandes();
+  alert(`✅ ${nbTraites} ligne(s) retirée(s) de la liste de traitement.`);
+};
+
+
+const [attestationsCochesIds, setAttestationsCochesIds] = useState([]);
+const [searchAttestationTexte, setSearchAttestationTexte] = useState('');
+const [filterAttestationExamen, setFilterAttestationExamen] = useState('');
+const [filterAttestationStatut, setFilterAttestationStatut] = useState('');
+
+const telechargerAttestationPDF = async (idApprenant, matricule = 'candidat', idDemande = null) => {
+  if (!idApprenant) {
+    alert("⚠️ Identifiant de l'apprenant introuvable dans le registre.");
+    return;
+  }
+  try {
+    const response = await API.get(`/apprenants/${idApprenant}/attestation/pdf`, { responseType: 'blob' });
+    const blobUrl = window.URL.createObjectURL(new Blob([response.data], { type: 'application/pdf' }));
+    const link = document.createElement('a');
+    link.href = blobUrl;
+    link.setAttribute('download', `Attestation_${matricule}.pdf`);
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.URL.revokeObjectURL(blobUrl);
+
+    if (idDemande) {
+      await API.put(`/demandes/changer-statut-diplome/${idDemande}?statut_cible=TERMINER`);
+      if (typeof chargerDemandes === 'function') await chargerDemandes();
+    }
+  } catch (err) {
+    alert(err.response?.data?.detail || "❌ Erreur lors de la génération de l'attestation PDF.");
+  }
+};
+
+const telechargerAttestationsGroupesPDF = async () => {
+  if (attestationsCochesIds.length === 0) return;
+
+  const sourceDemandes = demandes || [];
+  const listeApp = apprenants || [];
+
+  const idsNonEdites = attestationsCochesIds.filter((idAppCoche) => {
+    const appObj = listeApp.find((a) => Number(a.id_apprenant ?? a.id) === Number(idAppCoche));
+    const matApp = String(appObj?.im || appObj?.im_apprenant || appObj?.matricule || '').trim().toUpperCase();
+    const demTrouvee = sourceDemandes.find((d) => {
+      const doc = String(d.type_document || d.document || '').toUpperCase();
+      const matDem = String(d.im_apprenant || d.im || d.matricule || '').trim().toUpperCase();
+      return doc.includes('ATTESTATION') && (Number(d.id_apprenant) === Number(idAppCoche) || (matApp && matDem === matApp));
+    });
+    const st = String(demTrouvee?.statut || '').toUpperCase();
+    return st !== 'TERMINER' && st !== 'TERMINÉ';
+  });
+
+  if (idsNonEdites.length === 0) {
+    alert("⚠️ Toutes les attestations cochées ont déjà été éditées.");
+    return;
+  }
+
+  try {
+    const response = await API.post('/apprenants/attestations/pdf-groupe', {
+      ids_apprenants: idsNonEdites
+    }, { responseType: 'blob' });
+
+    const blobUrl = window.URL.createObjectURL(new Blob([response.data], { type: 'application/pdf' }));
+    const link = document.createElement('a');
+    link.href = blobUrl;
+    link.setAttribute('download', `Attestations_Groupees_${idsNonEdites.length}.pdf`);
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.URL.revokeObjectURL(blobUrl);
+
+    for (const idAppCoche of idsNonEdites) {
+      const appObj = listeApp.find((a) => Number(a.id_apprenant ?? a.id) === Number(idAppCoche));
+      const matApp = String(appObj?.im || appObj?.im_apprenant || appObj?.matricule || '').trim().toUpperCase();
+      const demTrouvee = sourceDemandes.find((d) => {
+        const doc = String(d.type_document || d.document || '').toUpperCase();
+        const matDem = String(d.im_apprenant || d.im || d.matricule || '').trim().toUpperCase();
+        return doc.includes('ATTESTATION') && (Number(d.id_apprenant) === Number(idAppCoche) || (matApp && matDem === matApp));
+      });
+      const idDem = demTrouvee?.id_demande ?? demTrouvee?.id;
+      if (idDem) {
+        await API.put(`/demandes/changer-statut-diplome/${idDem}?statut_cible=TERMINER`);
+      }
+    }
+
+    setAttestationsCochesIds([]);
+    if (typeof chargerDemandes === 'function') await chargerDemandes();
+  } catch (err) {
+    alert(err.response?.data?.detail || "❌ Erreur lors de la génération groupée des attestations PDF.");
+  }
+};
+
+const handleSupprimerTraitementAttestation = async (demande, idApprenant) => {
+  const idDemande = demande?.id_demande ?? demande?.id;
+  if (!idDemande) return;
+  const estTermine = ['TERMINER', 'TERMINÉ'].includes(String(demande.statut || '').toUpperCase());
+  if (!window.confirm(estTermine ? "Archiver cette attestation déjà éditée ?" : "Retirer cette demande de la liste de traitement ?")) return;
+
+  const nouveauStatut = estTermine ? 'OBTENU' : 'EN_ATTENTE';
+  try {
+    await API.put(`/demandes/changer-statut-diplome/${idDemande}?statut_cible=${nouveauStatut}`);
+    if (idApprenant) setAttestationsCochesIds((prev) => prev.filter((id) => Number(id) !== Number(idApprenant)));
+    if (typeof chargerDemandes === 'function') await chargerDemandes();
+  } catch (err) {
+    alert("❌ Impossible de retirer cette ligne.");
+  }
+};
+
+const handleSupprimerTraitementsAttestationsGroupes = async () => {
+  if (attestationsCochesIds.length === 0) return;
+  if (!window.confirm(`⚠️ Retirer les ${attestationsCochesIds.length} attestation(s) sélectionnée(s) de la liste de traitement ?`)) return;
+
+  const sourceDemandes = demandes || [];
+  const listeApp = apprenants || [];
+  for (const idAppCoche of attestationsCochesIds) {
+    const appObj = listeApp.find((a) => Number(a.id_apprenant ?? a.id) === Number(idAppCoche));
+    const matApp = String(appObj?.im || appObj?.im_apprenant || appObj?.matricule || '').trim().toUpperCase();
+    const demTrouvee = sourceDemandes.find((d) => {
+      const doc = String(d.type_document || d.document || '').toUpperCase();
+      const matDem = String(d.im_apprenant || d.im || d.matricule || '').trim().toUpperCase();
+      const st = String(d.statut || '').toUpperCase();
+      return doc.includes('ATTESTATION') && !['EN_ATTENTE', 'EN ATTENTE', 'OBTENU'].includes(st) && (Number(d.id_apprenant) === Number(idAppCoche) || (matApp && matDem === matApp));
+    });
+    const idDem = demTrouvee?.id_demande ?? demTrouvee?.id;
+    if (idDem) {
+      const estTermine = ['TERMINER', 'TERMINÉ'].includes(String(demTrouvee.statut || '').toUpperCase());
+      await API.put(`/demandes/changer-statut-diplome/${idDem}?statut_cible=${estTermine ? 'OBTENU' : 'EN_ATTENTE'}`);
+    }
+  }
+  setAttestationsCochesIds([]);
+  if (typeof chargerDemandes === 'function') await chargerDemandes();
+};
+
+
+
+const [relevesDejaEditesIds, setRelevesDejaEditesIds] = useState(() => {
+  try {
+    return JSON.parse(localStorage.getItem('dretfp_releves_edites') || '[]');
+  } catch {
+    return [];
+  }
+});
+
+const marquerRelevesCommeEdites = (idsArray) => {
+  setRelevesDejaEditesIds((prev) => {
+    const fusion = Array.from(new Set([...prev, ...idsArray.map(Number)]));
+    localStorage.setItem('dretfp_releves_edites', JSON.stringify(fusion));
+    return fusion;
+  });
+};
 
 
   const [selectedExamMatieres, setSelectedExamMatieres] = useState(null); 
@@ -300,6 +671,7 @@ const DashboardAdmin = () => {
       alert("❌ Erreur lors de la suppression.");
     }
   };
+
 
 
   const [listeExamensDashboard, setListeExamensDashboard] = useState([]);
@@ -710,22 +1082,74 @@ const handleSaveParametres = (e) => {
 
 
   const supprimerApprenant = async (id) => {
-    if (window.confirm("⚠️ Confirmez-vous la radiation définitive de cet apprenant du registre ?")) {
+    const candidatCible = (apprenants || apprenantsRégion || []).find(
+    (a) => Number(a.id_apprenant ?? a.id) === Number(id)
+  );
+
+  if (!peutSupprimerApprenant(candidatCible)) {
+    alert("⛔ Suppression impossible : Cet apprenant ne peut être supprimé que lorsque ses 3 demandes (Attestation, Relevé de notes et Diplôme) sont toutes 'Terminé'.");
+    return;
+  }
+
+  if (window.confirm("⚠️ Confirmez-vous la radiation définitive de cet apprenant du registre ?")) {
+    try {
+      await API.delete(`/apprenants/supprimer/${id}`);
       
-      try {
-        await API.delete(`/apprenants/supprimer/${id}`);
-        
-        setApprenantsRégion(apprenantsRégion.filter(item => item.id_apprenant !== id));
-        alert("🗑️ Apprenant supprimé avec succès de la base de données centrale.");
-        
-      } catch (err) {
-        console.warn("FastAPI non connecté. Exécution de la suppression en mode local simulé.");
-        
-        setApprenantsRégion(apprenantsRégion.filter(item => item.id_apprenant !== id));
-        alert("📥 Mode démo : L'apprenant a été retiré localement de l'interface.");
+      setApprenantsRégion(apprenantsRégion.filter(item => item.id_apprenant !== id));
+      if (typeof chargerApprenants === 'function') await chargerApprenants();
+      if (typeof chargerIdsApprenantsAvecNotes === 'function') await chargerIdsApprenantsAvecNotes();
+
+      if (selectedApprenantNote) {
+        const idSelectionne = Number(selectedApprenantNote.id_apprenant ?? selectedApprenantNote.id);
+        if (idSelectionne === Number(id)) {
+          setSelectedApprenantNote(null);
+        }
       }
+
+      alert("🗑️ Apprenant et ses notes associées supprimés avec succès de la base de données centrale.");
+    } catch (err) {
+      console.warn("FastAPI non connecté. Exécution de la suppression en mode local simulé.");
+      
+      setApprenantsRégion(apprenantsRégion.filter(item => item.id_apprenant !== id));
+      if (selectedApprenantNote) {
+        const idSelectionne = Number(selectedApprenantNote.id_apprenant ?? selectedApprenantNote.id);
+        if (idSelectionne === Number(id)) {
+          setSelectedApprenantNote(null);
+        }
+      }
+
+      alert("📥 Mode démo : L'apprenant a été retiré localement de l'interface.");
     }
-  };
+  }
+};
+
+const peutSupprimerApprenant = (apprenantObj) => {
+  if (!apprenantObj) return false;
+  const imCandidat = String(
+    apprenantObj.im_apprenant || apprenantObj.im || apprenantObj.matricule || ''
+  ).trim().toUpperCase();
+
+  const sourceDemandes = typeof demandes !== 'undefined' ? demandes : [];
+  const demandesCandidat = sourceDemandes.filter(
+    (d) => String(d.im_apprenant || d.im || d.matricule || '').trim().toUpperCase() === imCandidat
+  );
+
+  const statutsTermines = ['TERMINER', 'TERMINÉ', 'OBTENU'];
+  const checkTitre = (motsCles) =>
+    demandesCandidat.some((d) => {
+      const doc = String(d.type_document || d.document || '').toUpperCase();
+      const st = String(d.statut || '').toUpperCase();
+      return motsCles.some((m) => doc.includes(m)) && statutsTermines.includes(st);
+    });
+
+  return (
+    checkTitre(['ATTESTATION']) &&
+    checkTitre(['RELEVE', 'NOTE']) &&
+    checkTitre(['DIPLOME'])
+  );
+};
+
+
 
   useEffect(() => {
     if (typeof chargerExamens === 'function') {
@@ -814,11 +1238,38 @@ const handleSaveParametres = (e) => {
     const file = e.target.files[0];  
     if (!file) return;
 
+    const formaterDateExcel = (valeurBrute) => {
+      if (!valeurBrute) return '2000-01-01';
+
+      if (valeurBrute instanceof Date && !isNaN(valeurBrute)) {
+        const annee = valeurBrute.getFullYear();
+        const mois = String(valeurBrute.getMonth() + 1).padStart(2, '0');
+        const jour = String(valeurBrute.getDate()).padStart(2, '0');
+        return `${annee}-${mois}-${jour}`;
+      }
+
+      const num = Number(valeurBrute);
+      if (!isNaN(num) && num > 1000 && num < 100000) {
+        const dateReelle = new Date(Math.round((num - 25569) * 86400 * 1000));
+        const annee = dateReelle.getUTCFullYear();
+        const mois = String(dateReelle.getUTCMonth() + 1).padStart(2, '0');
+        const jour = String(dateReelle.getUTCDate()).padStart(2, '0');
+        return `${annee}-${mois}-${jour}`;
+      }
+
+      const str = String(valeurBrute).trim().split(' ')[0];
+      if (str.includes('/')) {
+        const [j, m, a] = str.split('/');
+        if (a && m && j) return `${a.padStart(4, '20')}-${m.padStart(2, '0')}-${j.padStart(2, '0')}`;
+      }
+      return str || '2000-01-01';
+    };
+
     const reader = new FileReader();
     reader.onload = async (event) => {
       try {
         const data = new Uint8Array(event.target.result);
-        const workbook = XLSX.read(data, { type: 'array' });
+        const workbook = XLSX.read(data, { type: 'array', cellDates: true });
         const nombreFeuille = workbook.SheetNames[0]; 
         const feuille = workbook.Sheets[nombreFeuille];
         
@@ -853,17 +1304,21 @@ const handleSaveParametres = (e) => {
         }
 
         const apprenantsFormates = listeImportee.map((row) => {
-          const etabTexte = String(row['Établissement'] || row['etablissement_id'] || "").trim().toLowerCase();
+          const imLigne = String(row['Matricule (IM)'] || row['im_apprenant'] || row['Matricule'] || row['IM'] || "").trim().toUpperCase();
+          const etabTexte = String(row['Établissement'] || row['Etablissement'] || row['Centre'] || row['etablissement_id'] || "").trim().toLowerCase();
           const secteurTexte = String(row['Secteur'] || row['secteur_id'] || "").trim().toLowerCase();
-          const filiereTexte = String(row['Filière'] || row['filiere_id'] || "").trim().toLowerCase();
-          const metierTexte = String(row['Métier'] || row['metier_id'] || "").trim().toLowerCase();
-          const nomExamenExcel = (
-            row['Examen'] || 
-            row['examen'] || 
-            row['EXAMEN'] || 
-            row['Examen '] || 
-            ''
-          ).toString().trim().toUpperCase();
+          const filiereTexte = String(row['Filière'] || row['Filiere'] || row['filiere_id'] || "").trim().toLowerCase();
+          const metierTexte = String(row['Métier'] || row['Metier'] || row['Spécialité'] || row['metier_id'] || "").trim().toLowerCase();
+          
+          const cleExamen = Object.keys(row).find((k) => k.trim().toLowerCase().includes('exam') || k.trim().toLowerCase().includes('dipl'));
+          let nomExamenExcel = cleExamen ? String(row[cleExamen] || '').trim().toUpperCase() : '';
+
+          if (!nomExamenExcel) {
+            if (imLigne.startsWith('1CA')) nomExamenExcel = 'CAP';
+            else if (imLigne.startsWith('1BE')) nomExamenExcel = 'BEP';
+            else if (imLigne.startsWith('1CF')) nomExamenExcel = 'CFA';
+          }
+
           const etabTrouve = (listeEtablissements || []).find(e => 
             String(e.nom_etablissement || e.nom || "").trim().toLowerCase() === etabTexte
           );
@@ -876,12 +1331,10 @@ const handleSaveParametres = (e) => {
           const metierTrouve = (listeMetiers || []).find(m => 
             String(m.nom_metier || m.nom || "").trim().toLowerCase() === metierTexte
           );
-          const examenTrouve = (listeExamens || examens || []).find((ex) => {
-            const nomBase = (ex.nom_exam || ex.nom_examen || '').toString().trim().toUpperCase();
-            return nomBase === nomExamenExcel;
+          const examenTrouve = (listeExamens || []).find((ex) => {
+            const nomBase = String(ex.nom_exam || ex.nom_examen || '').trim().toUpperCase();
+            return nomBase === nomExamenExcel || nomBase.includes(nomExamenExcel) || (nomExamenExcel && nomExamenExcel.includes(nomBase));
           });
-
-          const examen_id_final = examenTrouve ? (examenTrouve.id_examen ?? examenTrouve.id) : null;
 
           const finalEtabId = etabTrouve ? (etabTrouve.id_etablissement ?? etabTrouve.id ?? etabTrouve.id_centre) : 1;
           const finalSecteurId = secteurTrouve ? (secteurTrouve.id_secteur ?? secteurTrouve.id) : 1;
@@ -889,12 +1342,14 @@ const handleSaveParametres = (e) => {
           const finalMetierId = metierTrouve ? (metierTrouve.id_metier ?? metierTrouve.id) : 1;
           const finalExamenId = examenTrouve ? (examenTrouve.id_examen ?? examenTrouve.id) : 1;
 
+          const dateBruteExcel = row['Date de Naissance'] ?? row['Date de naissance'] ?? row['date_naiss'] ?? row['Date Naissance'];
+
           return {
-            im_apprenant: String(row['Matricule (IM)'] || row['im_apprenant'] || row['Matricule'] || row['IM'] || "").trim().toUpperCase(),
+            im_apprenant: imLigne,
             nom_apprenant: String(row['Nom'] || row['nom_apprenant'] || 'INCONNU').toUpperCase().trim(),
-            prenom_apprenant: String(row['Prénoms'] || row['prenom_apprenant'] || "").trim(),
-            date_naiss: String(row['Date de Naissance'] || row['date_naiss'] || '2000-01-01').trim(),
-            lieu_naiss: String(row['Lieu de Naissance'] || row['lieu_naiss'] || 'INCONNU').toUpperCase().trim(),
+            prenom_apprenant: String(row['Prénoms'] || row['Prenoms'] || row['prenom_apprenant'] || "").trim(),
+            date_naiss: formaterDateExcel(dateBruteExcel),
+            lieu_naiss: String(row['Lieu de Naissance'] || row['Lieu de naissance'] || row['lieu_naiss'] || 'INCONNU').toUpperCase().trim(),
             
             examen_id: String(finalExamenId),
             
@@ -904,16 +1359,15 @@ const handleSaveParametres = (e) => {
             metier_id: parseInt(finalMetierId, 10) || 1,
             
             session: parseInt(row['Session'] || row['session'], 10) || 2026,
-            mention: String(row['Mention'] || row['mention'] || 'Passable').trim(),           
+            mention: String(row['Mention'] || row['mention'] || '').trim(),
             progression: String(row['Statut Parcours'] || row['Statut Demande'] || row['progression'] || 'AUCUNE_DEMANDE').trim()
           };
         });
 
-
         console.log("📦 [DONNÉES ENVOYÉES À FASTAPI] :", { apprenants: apprenantsFormates });
 
         try {
-          const response = await API.post('http://localhost:8000/api/apprenants/import-bulk', { apprenants: apprenantsFormates });
+          await API.post('http://localhost:8000/api/apprenants/import-bulk', { apprenants: apprenantsFormates });
           
           alert(`✅ Importation en masse réussie ! ${apprenantsFormates.length} apprenants ont été synchronisés et enregistrés avec succès dans MySQL.`);
           
@@ -923,23 +1377,20 @@ const handleSaveParametres = (e) => {
         } catch (apiErr) {
           console.error("❌ Détails de l'erreur réseau :", apiErr);
           if (apiErr.response && apiErr.response.data && apiErr.response.data.detail) {
-            console.log("🚨 [FASTAPI EXPLICATION CRASH] :", apiErr.response.data.detail);
             alert(`⚠️ Rejet FastAPI (422) :\n\n${JSON.stringify(apiErr.response.data.detail)}`);
           } else {
             alert("⚠️ Échec d'enregistrement de masse : Le serveur FastAPI local sur le port 8000 ne répond pas.");
           }
         }
-
-
       } catch (parseErr) {
         console.error(parseErr);
         alert("⚠️ Le format ou l'arborescence du fichier Excel n'est pas lisible.");
       }
     };
     reader.readAsArrayBuffer(file);
-    
     e.target.value = "";
   };
+
 
 
 
@@ -965,15 +1416,18 @@ const handleSaveParametres = (e) => {
   const apprenantsFiltres = (typeof apprenants !== 'undefined' ? apprenants : (typeof apprenantsRégion !== 'undefined' ? apprenantsRégion : [])).filter(item => {
     if (!item) return false;
 
-    let texteRecherche = "";
-    if (typeof search !== 'undefined') texteRecherche = search;
-    else if (typeof searchQuery !== 'undefined') texteRecherche = searchQuery;
-    
-    const nomComplet = `${item.nom_apprenant || ""} ${item.prenom_apprenant || ""}`.toLowerCase();
-    const rechercheNettoyee = String(texteRecherche).toLowerCase().trim();
+    const rechercheNettoyee = String(typeof searchApprenant !== 'undefined' ? searchApprenant : '').toLowerCase().trim();
+
+    const nom = String(item.nom_apprenant || item.nom || '').trim().toLowerCase();
+    const prenom = String(item.prenom_apprenant || item.prenom || '').trim().toLowerCase();
+    const nomComplet = `${nom} ${prenom}`.trim();
+    const prenomNom = `${prenom} ${nom}`.trim();
+    const imCandidat = String(item.im_apprenant || item.im || item.matricule || '').trim().toLowerCase();
+
     const matchSearch = !rechercheNettoyee || 
       nomComplet.includes(rechercheNettoyee) || 
-      (item.im_apprenant || "").toString().includes(rechercheNettoyee);
+      prenomNom.includes(rechercheNettoyee) || 
+      imCandidat.includes(rechercheNettoyee);
 
     let anneeFiltreVal = "Tous";
     if (typeof filterAnnee !== 'undefined') anneeFiltreVal = filterAnnee.toString();
@@ -1054,10 +1508,22 @@ const handleSaveParametres = (e) => {
   const apprenantsVisualises = (apprenants || []).filter(app => {
     if (!app) return false;
 
-    const nomComplet = `${app.nom_apprenant || ''} ${app.prenom_apprenant || ''}`.toLowerCase();
-    const imApprenant = (app.im_apprenant || '').toString().toLowerCase();
-    const saisie = searchApprenant.toLowerCase();
-    const matchSearch = nomComplet.includes(saisie) || imApprenant.includes(saisie);
+    const nom = String(app.nom_apprenant || app.nom || '').trim().toLowerCase();
+    const prenom = String(app.prenom_apprenant || app.prenom || '').trim().toLowerCase();
+    const nomComplet = `${nom} ${prenom}`.trim();
+    const prenomNom = `${prenom} ${nom}`.trim();
+    
+    const imApprenant = String(
+      app.im_apprenant || app.im || app.matricule || app.numero_inscription || ''
+    ).trim().toLowerCase();
+
+    const saisie = (searchApprenant || '').trim().toLowerCase();
+    
+    const matchSearch = !saisie 
+      || nomComplet.includes(saisie) 
+      || prenomNom.includes(saisie) 
+      || imApprenant.includes(saisie);
+
     const matchEtab = selEtablissementId === 'Tous' || (app.etablissement_id || app.centre) === selEtablissementId;
     const matchSecteur = selSecteurId === 'Tous' || app.secteur === selSecteurId;
     const matchFiliere = selFiliereId === 'Tous' || app.filiere === selFiliereId;
@@ -1575,47 +2041,53 @@ const chargerDemandes = async () => {
   };
 
 
-
-
-
     
-  const handleEnregistrerSecteur = async (e) => {
+ const handleEnregistrerSecteur = async (e) => {
     if (e) e.preventDefault();
     
-    const inputNom = document.getElementById('sec_nom')?.value?.trim();
-    const inputEtab = document.getElementById('sec_etab_id')?.value;
-    const inputDesc = document.getElementById('sec_desc')?.value?.trim();
+    const inputNom = document.getElementById('sec_nom')?.value?.trim() || '';
+    const inputDesc = document.getElementById('sec_desc')?.value?.trim() || '';
 
-    if (!inputNom || !inputEtab) {
-      alert("⚠️ Veuillez renseigner le nom du secteur et son établissement d'attache.");
+    if (!inputNom) {
+      alert("⚠️ Veuillez renseigner le nom du secteur technologique.");
+      return;
+    }
+
+    if (secteurEtabsCoches.length === 0) {
+      alert("⚠️ Veuillez cocher au moins un établissement d'accueil.");
       return;
     }
 
     const corpsSecteurJson = {
       nom_secteur: String(inputNom),
-      etablissement_id: Number(inputEtab) || 1, 
-      description_sec: String(inputDesc || "")
+      etablissement_id: Number(secteurEtabsCoches[0]), 
+      etablissements_ids: secteurEtabsCoches.map(Number),
+      description_sec: String(inputDesc)
     };
 
     try {
       if (secteurModalMode === 'ajouter') {
-        await API.post('http://localhost:8000/api/secteurs/creer', corpsSecteurJson);
-        alert("✅ Nouveau secteur technologique ajouté avec succès !");
+        const res = await API.post('http://localhost:8000/api/secteurs/creer', corpsSecteurJson);
+        alert(res.data?.message || "✅ Nouveau secteur technologique ajouté avec succès !");
       } else if (secteurModalMode === 'modifier') {
         const idSecteurCible = selectedSecteur.id_secteur || selectedSecteur.id;
-        await API.put(`http://localhost:8000/api/secteurs/modifier/${idSecteurCible}`, corpsSecteurJson);
-        alert("✅ Le secteur a été modifié avec succès !");
+        const res = await API.put(`http://localhost:8000/api/secteurs/modifier/${idSecteurCible}`, corpsSecteurJson);
+        alert(res.data?.message || "✅ Le secteur et ses rattachements ont été modifiés avec succès !");
       }
       
       if (typeof chargerNomenclaturesBdd === 'function') await chargerNomenclaturesBdd();
       
       setShowSecteurModal(false);
       setSelectedSecteur(null);
+      setSecteurEtabsCoches([]);
     } catch (err) {
       console.error(err);
       alert("Erreur serveur : " + (err.response?.data?.detail || "Le format de la requête est incorrect."));
     }
   };
+
+
+
 
   const handleSupprimerSecteur = async (idSecteur) => {
     if (!idSecteur) {
@@ -1850,28 +2322,52 @@ const chargerDemandes = async () => {
 
 
   const handleSuppressionGroupesApprenants = async () => {
-    if (apprenantsCoches.length === 0) return;
+  if (apprenantsCoches.length === 0) return;
 
-    if (!window.confirm(`🚨 ATTENTION CRITIQUE :\nÊtes-vous absolument sûr de vouloir supprimer DÉFINITIVEMENT les ${apprenantsCoches.length} apprenants sélectionnés de la base de données ? Cette action est irréversible.`)) {
-      return;
+  const catalogueApp = apprenants || apprenantsRégion || [];
+  const nonEligibles = apprenantsCoches.filter((idLigne) => {
+    const candidat = catalogueApp.find((a) => Number(a.id_apprenant ?? a.id) === Number(idLigne));
+    return !peutSupprimerApprenant(candidat);
+  });
+
+  if (nonEligibles.length > 0) {
+    alert(`⛔ Suppression groupée bloquée : ${nonEligibles.length} apprenant(s) sélectionné(s) n'ont pas encore leurs 3 demandes (Attestation, Relevé de notes, Diplôme) au statut 'Terminé'.`);
+    return;
+  }
+
+  if (!window.confirm(`🚨 ATTENTION CRITIQUE :\nÊtes-vous absolument sûr de vouloir supprimer DÉFINITIVEMENT les ${apprenantsCoches.length} apprenants sélectionnés de la base de données ? Cette action est irréversible.`)) {
+    return;
+  }
+
+  let supprCount = 0;
+  const idsSupprimes = [];
+
+  for (const idLigne of apprenantsCoches) {
+    try {
+      await API.delete(`/apprenants/supprimer/${idLigne}`);
+      supprCount++;
+      idsSupprimes.push(Number(idLigne));
+    } catch (err) {
+      console.error(`Erreur de suppression de la ligne ${idLigne} :`, err);
     }
+  }
 
-    let supprCount = 0;
+  setApprenantsRégion((prev) => (prev || []).filter((item) => !idsSupprimes.includes(Number(item.id_apprenant ?? item.id))));
 
-    for (const idLigne of apprenantsCoches) {
-      try {
-        await API.delete(`/apprenants/supprimer/${idLigne}`);
-        supprCount++;
-      } catch (err) {
-        console.error(`Erreur de suppression de la ligne ${idLigne} :`, err);
-      }
+  if (selectedApprenantNote) {
+    const idSelectionne = Number(selectedApprenantNote.id_apprenant ?? selectedApprenantNote.id);
+    if (idsSupprimes.includes(idSelectionne)) {
+      setSelectedApprenantNote(null);
     }
+  }
 
-    alert(`🗑️ Succès : ${supprCount} fiche(s) apprenant(s) effacée(s) du registre MySQL.`);
-    
-    if (typeof chargerApprenants === 'function') await chargerApprenants();
-    setApprenantsCoches([]); 
-  };
+  alert(`🗑️ Succès : ${supprCount} fiche(s) apprenant(s) et leurs notes associées effacée(s) du registre MySQL.`);
+
+  if (typeof chargerApprenants === 'function') await chargerApprenants();
+  if (typeof chargerIdsApprenantsAvecNotes === 'function') await chargerIdsApprenantsAvecNotes();
+  setApprenantsCoches([]);
+};
+
 
   useEffect(() => {
     if (typeof chargerDemandes === 'function') {
@@ -2124,7 +2620,7 @@ const chargerDemandes = async () => {
       const idCible = dem.id_demande ?? dem.id;
       const typeDoc = String(dem.type_document || 'ATTESTATION').toUpperCase();
       
-      const statutCible = typeDoc === 'ATTESTATION' ? 'EN_COURS' : 'EN_TRAITEMENT';
+      const statutCible = 'EN_COURS';
 
       try {
         await API.put(`/demandes/changer-statut-diplome/${idCible}?statut_cible=${statutCible}`);
@@ -2134,7 +2630,7 @@ const chargerDemandes = async () => {
       }
     }
 
-    alert(`📊 Opération de masse achevée :\n✅ ${succesCount} demande(s) envoyée(s) avec succès dans leurs onglets de traitement respectifs.`);
+    alert(` Opération de masse achevée :\n✅ ${succesCount} demande(s) envoyée(s) avec succès dans leurs onglets de traitement respectifs.`);
 
     if (typeof chargerDemandes === 'function') await chargerDemandes();
     if (typeof chargerApprenants === 'function') await chargerApprenants();
@@ -2898,12 +3394,13 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
               }}>
                 <input 
                   type="text" 
-                  placeholder="Rechercher par Nom ou N° d'Immatriculation (IM)..." 
+                  placeholder="🔍 Nom ou N° d'inscription..." 
                   className="search-input"
-                  style={{ width: '220px' }}
+                  style={{ width: '180px' }}
                   value={searchApprenant}
                   onChange={(e) => setSearchApprenant(e.target.value)}
                 />
+
                 
                 <select 
                   className="filter-select" 
@@ -3001,8 +3498,8 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
-                    height: '38px',
-                    width: '42px',
+                    height: '33px',
+                    width: '40px',
                     borderRadius: '4px',
                     border: '1px solid #1a73e8',
                     backgroundColor: '#e8f0fe',
@@ -3046,30 +3543,119 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                       <div style={{ display: 'flex', gap: '10px' }}>
                         <button
                           type="button"
-                          onClick={() => handleActionGroupesDemandes('ATTESTATION')}
-                          style={{ backgroundColor: '#90e9c4', color: '#ffffff', border: 'none', borderRadius: '4px', padding: '8px 14px', fontWeight: 'bold', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '5px', fontSize: '0.88rem' }}
+                          onClick={() => {
+                            if (!verifierApprenantsAvecMention()) return; 
+                            handleActionGroupesDemandes('ATTESTATION');
+                            }}
+                            style={{ backgroundColor: '#90e9c4', color: '#ffffff', border: 'none', borderRadius: '4px', padding: '8px 14px', fontWeight: 'bold', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '5px', fontSize: '0.88rem' }}
+                            onMouseEnter={(e) => {
+                              e.currentTarget.style.backgroundColor = '#5777b8';
+                              e.currentTarget.style.color = '#ffffff';
+                            }}
+                            onMouseLeave={(e) => {
+                              e.currentTarget.style.backgroundColor = '#90e9c4';
+                              e.currentTarget.style.color = '#ffffff';
+                            }}
                         >
                           📜 Demande Attestations
                         </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const sansNotes = apprenantsCoches.filter((item) => {
+                              const candidat = typeof item === 'object'
+                                ? item
+                                : (apprenants || []).find((a) => (a.id_apprenant ?? a.id) === item);
+                              return !candidat || !candidat.mention;
+                            });
+
+                            if (sansNotes.length > 0) {
+                              alert("⚠️ Action bloquée : Certains apprenants cochés n'ont pas encore de notes importées (Mention vide). Importez d'abord leurs notes.");
+                              return;
+                            }
+
+                            handleActionGroupesDemandes('RELEVE_NOTES');
+                          }}
+                          style={{ backgroundColor: '#90e9c4', color: '#ffffff', border: 'none', borderRadius: '4px', padding: '8px 14px', fontWeight: 'bold', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '5px', fontSize: '0.88rem' }}
+                          onMouseEnter={(e) => {
+                            e.currentTarget.style.backgroundColor = '#5777b8';
+                            e.currentTarget.style.color = '#ffffff';
+                          }}
+                          onMouseLeave={(e) => {
+                            e.currentTarget.style.backgroundColor = '#90e9c4';
+                            e.currentTarget.style.color = '#ffffff';
+                          }}
+                        >
+                          📜 Demande Relevé de Notes
+                        </button>
                         
                         <button
                           type="button"
-                          onClick={() => handleActionGroupesDemandes('DIPLOME')}
+                          onClick={() => {
+                            if (!verifierApprenantsAvecMention()) return; 
+                            handleActionGroupesDemandes('DIPLOME');
+                            }}
                           style={{ backgroundColor: '#90e9c4', color: '#ffffff', border: 'none', borderRadius: '4px', padding: '8px 14px', fontWeight: 'bold', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '5px', fontSize: '0.88rem' }}
+                          onMouseEnter={(e) => {
+                            e.currentTarget.style.backgroundColor = '#5777b8';
+                            e.currentTarget.style.color = '#ffffff';
+                          }}
+                          onMouseLeave={(e) => {
+                            e.currentTarget.style.backgroundColor = '#90e9c4';
+                            e.currentTarget.style.color = '#ffffff';
+                          }}
                         >
                           🎓 Demande Diplômes
                         </button>
-                        
-                        <button
-                          type="button"
-                          onClick={handleSuppressionGroupesApprenants}
-                          style={{ backgroundColor: 'rgb(245, 97, 87)', color: '#ffffff', border: 'none', borderRadius: '4px', padding: '8px 14px', fontWeight: 'bold', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '5px', fontSize: '0.88rem' }}
-                        >
-                          🗑️ Supprimer
-                        </button>
+
+                        {(() => {
+                          const catalogueApp = apprenants || apprenantsRégion || [];
+                          const tousEligiblesSuppression = apprenantsCoches.every((idLigne) => {
+                            const candidat = catalogueApp.find((a) => Number(a.id_apprenant ?? a.id) === Number(idLigne));
+                            return peutSupprimerApprenant(candidat);
+                          });
+
+                          return (
+                            <button
+                              type="button"
+                              disabled={!tousEligiblesSuppression}
+                              onClick={handleSuppressionGroupesApprenants}
+                              title={
+                                tousEligiblesSuppression
+                                  ? "Supprimer les apprenants sélectionnés"
+                                  : "Verrouillé : tous les apprenants cochés doivent avoir leurs 3 demandes au statut 'Terminé'"
+                              }
+                              style={{
+                                backgroundColor: tousEligiblesSuppression ? 'rgb(247, 77, 64)' : '#dadce0',
+                                color: tousEligiblesSuppression ? '#ffffff' : '#80868b',
+                                border: 'none',
+                                borderRadius: '4px',
+                                padding: '8px 14px',
+                                fontWeight: 'bold',
+                                cursor: tousEligiblesSuppression ? 'pointer' : 'not-allowed',
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '5px',
+                                fontSize: '0.88rem'
+                              }}
+                              onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'rgb(221, 139, 133)'; }}
+                              onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'rgb(247, 77, 64)'; }}
+                            >
+                              <svg viewBox="0 0 24 24" width="16" height="16" stroke="currentColor" strokeWidth="2.2" fill="none" strokeLinecap="round" strokeLinejoin="round">
+                                <polyline points="3 6 5 6 21 6"></polyline>
+                                <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+                                <line x1="10" y1="11" x2="10" y2="17"></line>
+                                <line x1="14" y1="11" x2="14" y2="17"></line>
+                              </svg>
+                            </button>
+                          );
+                        })()}
+
                       </div>
                     </div>
                   )}
+
 
                 <table className="data-table">
                   <thead>
@@ -3094,7 +3680,6 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                       <th>Date & Lieu Naissance</th>
                       <th>Examen & Session</th>
                       <th>Établissement & Secteur</th> 
-                      <th>Filière & Métier</th>
                       <th>Mention</th>
                       <th>Statut Demande</th>
                       <th>Actions</th>
@@ -3162,71 +3747,159 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                            
                             <td style={{ padding: '12px', fontSize: '0.88rem' }}>
                               <div style={{ fontWeight: 'bold', color: '#4b4f55' }}>
-                                {
-                                  (() => {
-                                    const idBrut = item.examen_id?.toString();
-                                    
-                                    const exTrouve = (listeExamens || []).find(ex => {
-                                      const idExamenModelle = ex.id_examen ?? ex.id ?? ex.examen_id ?? ex.id_ex;
-                                      return idExamenModelle?.toString() === idBrut;
-                                    });
-                                    
-                                    if (exTrouve) {
-                                      const nomTexte = exTrouve.nom_examen ?? exTrouve.nom ?? exTrouve.libelle_examen ?? exTrouve.designation ?? exTrouve.titre;
-                                      if (nomTexte) return nomTexte;
-                                    }
-                                    
-                                    if (idBrut === '1') return 'BEP';
-                                    if (idBrut === '2') return 'CAP';
-                                    if (idBrut === '3') return 'CFA';
-                                    
-                                    return idBrut || 'BEP';
-                                  })()
-                                }
+                                {(() => {
+                                  const nomDirect = item.nom_exam ?? item.nom_examen ?? item.examen ?? item.libelle_examen;
+                                  if (nomDirect && isNaN(Number(nomDirect))) {
+                                    return nomDirect;
+                                  }
+
+                                  const idBrut = (item.examen_id ?? item.id_examen ?? item.examen)?.toString().trim();
+                                  const catalogueExamens = typeof listeExamens !== 'undefined' ? listeExamens : (typeof examens !== 'undefined' ? examens : []);
+
+                                  const exTrouve = catalogueExamens.find((ex) => {
+                                    const idExamenModele = (ex.id_examen ?? ex.id ?? ex.examen_id ?? ex.id_ex)?.toString().trim();
+                                    return idExamenModele === idBrut;
+                                  });
+
+                                  if (exTrouve) {
+                                    return exTrouve.nom_exam ?? exTrouve.nom_examen ?? exTrouve.nom ?? exTrouve.libelle_examen ?? exTrouve.designation ?? exTrouve.titre ?? `Examen #${idBrut}`;
+                                  }
+
+                                  return idBrut ? `Examen #${idBrut}` : 'Non spécifié';
+                                })()}
                               </div>
                               <div style={{ fontSize: '0.78rem', color: '#5f6368' }}>
                                 ({item.session || '2026'})
                               </div>
                             </td>
-
-
                             <td>
                               <strong>{nomEtab}</strong>
                               <br/>
                               <small style={{ color: '#5f6368', fontStyle: 'italic' }}>{nomSec}</small>
                             </td>
-
                             <td>
-                              <strong style={{ color: '#3c4043' }}>{nomFil}</strong>
-                              <br/>
-                              <small style={{ color: '#5f6368', fontStyle: 'italic' }}>{nomMet}</small>
-                            </td>
-                            <td>
-                              {app.mention ? (
-                                <span style={{
-                                  fontWeight: 'bold',
-                                  fontSize: '0.82rem',
-                                  color: app.mention === 'AJOURNÉ' ? '#c5221f' : '#002f6c',
-                                  backgroundColor: app.mention === 'AJOURNÉ' ? '#fce8e6' : '#e8f0fe',
-                                  padding: '3px 8px',
-                                  borderRadius: '4px'
-                                }}>
-                                  {app.mention}
+                              {item.mention ? (
+                                <span style={{ fontWeight: 'bold', color: item.mention === 'AJOURNÉ' ? '#c5221f' : '#002f6c' }}>
+                                  {item.mention}
                                 </span>
                               ) : (
-                                <span style={{ color: '#9aa0a6', fontSize: '0.8rem', fontStyle: 'italic' }}>
-                                  —
-                                </span>
+                                <span style={{ color: '#9aa0a6', fontStyle: 'italic' }}>—</span>
                               )}
                             </td>
 
-                            <td>
-                              {statutDemande === 'TERMINER' && <span className="status-badge valide">✅ Terminé </span>}
-                              {statutDemande === 'EN_COURS' && <span className="status-badge en-cours" style={{ backgroundColor: '#e8f0fe', color: '#1a73e8' }}>⏳ En traitement</span>}
-                              {statutDemande === 'EN_ATTENTE' && <span className="status-badge en-attente" style={{ backgroundColor: '#fef7e0', color: '#b06000' }}>⏳ En attente</span>}
-                              {statutDemande === 'AUCUNE_DEMANDE' && <span className="status-badge offline" style={{ backgroundColor: '#f1f3f4', color: '#5f6368' }}>❌ Aucune</span>}
-                            </td>
-                                                      
+                            <td style={{ position: 'relative', textAlign: 'center', verticalAlign: 'middle' }}>
+                              {(() => {
+                                const idLigne = item.id_apprenant ?? item.id ?? index;
+                                const imCandidat = String(item.im_apprenant || item.im || item.matricule || '').trim().toUpperCase();
+                                const sourceDemandes = typeof demandes !== 'undefined' ? demandes : [];
+
+                                const demandesCandidat = sourceDemandes.filter(
+                                  (d) => String(d.im_apprenant || d.im || d.matricule || '').trim().toUpperCase() === imCandidat
+                                );
+
+                                const getInfoStatut = (motsCles) => {
+                                  const demTrouvee = demandesCandidat.find((d) => {
+                                    const doc = String(d.type_document || d.document || '').toUpperCase();
+                                    return motsCles.some((mot) => doc.includes(mot));
+                                  });
+
+                                  if (!demTrouvee) {
+                                    return { label: 'Aucune', bg: '#f1f3f4', color: '#5f6368', icon: '✖' };
+                                  }
+
+                                  const st = String(demTrouvee.statut || '').toUpperCase();
+                                  if (st === 'OBTENU' || st === 'TERMINER' || st === 'TERMINÉ') {
+                                    return { label: st === 'OBTENU' ? 'Obtenu' : 'Terminé', bg: '#e6f4ea', color: '#137333', icon: '✅' };
+                                  }
+                                  if (st === 'EN_COURS' || st === 'EN_TRAITEMENT') {
+                                    return { label: 'En cours', bg: '#e8f0fe', color: '#1a73e8', icon: '⏳' };
+                                  }
+                                  return { label: 'En attente', bg: '#fef7e0', color: '#b06000', icon: '🕒' };
+                                };
+
+                                const stAttestation = getInfoStatut(['ATTESTATION']);
+                                const stReleve = getInfoStatut(['RELEVE', 'NOTE']);
+                                const stDiplome = getInfoStatut(['DIPLOME']);
+                                const nbDemandesActives = demandesCandidat.length;
+                                const estDeplie = openStatutApprenantId === idLigne;
+
+                                return (
+                                  <div style={{ display: 'inline-block', position: 'relative' }}>
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setOpenStatutApprenantId(estDeplie ? null : idLigne);
+                                      }}
+                                      title="Cliquez pour voir le détail des 3 demandes"
+                                      style={{
+                                        backgroundColor: nbDemandesActives > 0 ? '#e8f0fe' : '#f8f9fa',
+                                        color: nbDemandesActives > 0 ? '#002f6c' : '#5f6368',
+                                        border: nbDemandesActives > 0 ? '1px solid #8ab4f8' : '1px solid #dadce0',
+                                        borderRadius: '6px',
+                                        padding: '5px 10px',
+                                        fontSize: '0.78rem',
+                                        fontWeight: '600',
+                                        cursor: 'pointer',
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        gap: '6px'
+                                      }}
+                                    >
+                                      <span>{nbDemandesActives > 0 ? `📋 ${nbDemandesActives}/3` : '✖ Aucune'}</span>
+                                      <span style={{ fontSize: '0.7rem' }}>{estDeplie ? '▲' : '▼'}</span>
+                                    </button>
+
+                                    {estDeplie && (
+                                      <div
+                                        onClick={(e) => e.stopPropagation()}
+                                        style={{
+                                          position: 'absolute',
+                                          top: '110%',
+                                          right: 0,
+                                          zIndex: 50,
+                                          width: '235px',
+                                          backgroundColor: '#ffffff',
+                                          border: '1px solid #dadce0',
+                                          borderRadius: '8px',
+                                          boxShadow: '0 4px 12px rgba(0,0,0,0.15)',
+                                          padding: '10px',
+                                          textAlign: 'left',
+                                          display: 'flex',
+                                          flexDirection: 'column',
+                                          gap: '7px'
+                                        }}
+                                      >
+                                        <div style={{ fontSize: '0.75rem', fontWeight: 'bold', color: '#002f6c', borderBottom: '1px solid #eee', paddingBottom: '4px' }}>
+                                          Suivi des Titres ({imCandidat})
+                                        </div>
+
+                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.78rem' }}>
+                                          <span>📜 Attestation :</span>
+                                          <span style={{ backgroundColor: stAttestation.bg, color: stAttestation.color, padding: '2px 7px', borderRadius: '10px', fontWeight: 'bold', fontSize: '0.72rem' }}>
+                                            {stAttestation.icon} {stAttestation.label}
+                                          </span>
+                                        </div>
+
+                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.78rem' }}>
+                                          <span>📜 Relevé notes :</span>
+                                          <span style={{ backgroundColor: stReleve.bg, color: stReleve.color, padding: '2px 7px', borderRadius: '10px', fontWeight: 'bold', fontSize: '0.72rem' }}>
+                                            {stReleve.icon} {stReleve.label}
+                                          </span>
+                                        </div>
+
+                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.78rem' }}>
+                                          <span>🎓 Diplôme :</span>
+                                          <span style={{ backgroundColor: stDiplome.bg, color: stDiplome.color, padding: '2px 7px', borderRadius: '10px', fontWeight: 'bold', fontSize: '0.72rem' }}>
+                                            {stDiplome.icon} {stDiplome.label}
+                                          </span>
+                                        </div>
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })()}
+                            </td>                    
                             <td>
                               <div className="dropdown-action-container" style={{ position: 'relative' }}>
                                 <button 
@@ -3254,7 +3927,7 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                                       style={{ width: '100%', border: 'none', background: 'none', padding: '8px 12px', textAlign: 'left', cursor: 'pointer' }}
                                       onClick={(e) => { 
                                         e.stopPropagation();
-                                        setSelectedApprenant({ ...item }); 
+                                        setSelectedApprenant({ ...item, nomEtabResolu: nomEtab }); 
                                         setModalMode('details'); 
                                         setOpenMenuId(null); 
                                       }}
@@ -3268,56 +3941,84 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                                       style={{ width: '100%', border: 'none', background: 'none', padding: '8px 12px', textAlign: 'left', cursor: 'pointer' }}
                                       onClick={(e) => { 
                                         e.stopPropagation();
-                                        const apprenantSelectionne = { ...item };
+
+                                        const secId = item.secteur_id ?? item.id_secteur ?? '';
+                                        const filId = item.filiere_id ?? item.id_filiere ?? '';
+                                        const metId = item.metier_id ?? item.id_metier ?? '';
+
+                                        let etabId = item.etablissement_id ?? item.id_etablissement ?? '';
+                                        if (!etabId && secId) {
+                                          const secObj = (listeSecteurs || []).find((s) => String(s.id_secteur ?? s.id) === String(secId));
+                                          etabId = secObj?.etablissement_id ?? secObj?.id_etablissement ?? '';
+                                        }
+
+                                        if (!etabId && nomEtab) {
+                                          const etabParNom = (listeEtablissements || []).find(
+                                            (et) => String(et.nom_etablissement || et.nom || '').trim().toLowerCase() === String(nomEtab).trim().toLowerCase()
+                                          );
+                                          if (etabParNom) {
+                                            etabId = etabParNom.id_etablissement ?? etabParNom.id ?? '';
+                                          }
+                                        }
+
+                                        const apprenantSelectionne = {
+                                          ...item,
+                                          etablissement_id: etabId,
+                                          nomEtabResolu: nomEtab
+                                        };
+
                                         setSelectedApprenant(apprenantSelectionne); 
                                         setModalMode('modifier'); 
                                         setOpenMenuId(null);
-                                        setModalEtabId(apprenantSelectionne.etablissement_id || '');
-                                        setModalSecteurId(apprenantSelectionne.secteur_id || '');
-                                        setModalFiliereId(apprenantSelectionne.filiere_id || '');
-                                        setModalMetierId(apprenantSelectionne.metier_id || '');
+
+                                        setModalEtabId(etabId ? String(etabId) : '');
+                                        setModalSecteurId(secId ? String(secId) : '');
+                                        setModalFiliereId(filId ? String(filId) : '');
+                                        setModalMetierId(metId ? String(metId) : '');
                                       }}
                                     >
                                       ✏️ Modifier
                                     </button>
 
 
-                                     <button 
-                                      type="button"
-                                      className="dropdown-action-item" 
-                                      style={{ width: '100%', border: 'none', background: 'none', padding: '8px 12px', textAlign: 'left', cursor: 'pointer' }}
-                                      onClick={async (e) => { 
-                                        e.stopPropagation(); 
-                                        
-                                        await transfererVersDemandes(item, 'ATTESTATION'); 
-                                        
-                                        setOpenMenuId(null); 
-                                      }}
-                                    >
-                                      📜 Demande Attestation
-                                    </button>
-                                    <button 
-                                      type="button"
-                                      className="dropdown-action-item" 
-                                      style={{ width: '100%', border: 'none', background: 'none', padding: '8px 12px', textAlign: 'left', cursor: 'pointer' }}
-                                      onClick={async (e) => { 
-                                        e.stopPropagation(); 
-                                        
-                                        await transfererVersDemandes(item, 'DIPLOME'); 
-                                        
-                                        setOpenMenuId(null); 
-                                      }}
-                                    >
-                                      🎓 Demande Diplôme
-                                    </button>
+                                    {(() => {
+                                      const estSupprimable = peutSupprimerApprenant(item);
 
-                                    <button 
-                                      className="dropdown-action-item btn-item-delete" 
-                                      style={{ width: '100%', border: 'none', background: 'none', padding: '#d93025', padding: '8px 12px', textAlign: 'left', cursor: 'pointer', color: '#d93025' }}
-                                      onClick={() => { supprimerApprenant(item.id_apprenant || item.id); setOpenMenuId(null); }}
-                                    >
-                                      🗑️ Supprimer
-                                    </button>
+                                      return (
+                                        <button
+                                          type="button"
+                                          disabled={!estSupprimable}
+                                          onClick={() => {
+                                            if (!estSupprimable) return;
+                                            supprimerApprenant(item.id_apprenant ?? item.id);
+                                          }}
+                                          title={
+                                            estSupprimable
+                                              ? "Supprimer définitivement cet apprenant"
+                                              : "Verrouillé : les 3 demandes (Attestation, Relevé de notes, Diplôme) doivent être au statut 'Terminé'"
+                                          }
+                                          style={{
+                                            width: '100%',
+                                            padding: '8px 12px',
+                                            border: 'none',
+                                            backgroundColor: 'transparent',
+                                            color: estSupprimable ? '#d93025' : '#9aa0a6',
+                                            cursor: estSupprimable ? 'pointer' : 'not-allowed',
+                                            opacity: estSupprimable ? 1 : 0.65,
+                                            textAlign: 'left',
+                                            fontSize: '0.84rem',
+                                            fontWeight: '600',
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            gap: '8px'
+                                          }}
+                                        >
+                                          <span>{estSupprimable ? '🗑️' : '🔒'}</span>
+                                          <span>Supprimer</span>
+                                        </button>
+                                      );
+                                    })()}
+
                                   </div>
                                 )}
                               </div>
@@ -3337,8 +4038,8 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
             <div className="tab-content-fade">
               <div className="dashboard-header-line" style={{ marginBottom: '18px' }}>
                 <div>
-                  <h1 className="main-dashboard-title">Notes & Relevés Officiels des Apprenants</h1>
-                  <p className="dashboard-subtitle">Importation automatisée des procès-verbaux de notes (Excel) et consultation des relevés par candidat</p>
+                  <h1 className="main-dashboard-title">Notes des Apprenants</h1>
+                  <p className="dashboard-subtitle">Importation automatisée des procès-verbaux de notes (Excel)  par candidat.</p>
                 </div>
               </div>
 
@@ -3397,6 +4098,8 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
 
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1.6fr', gap: '20px', alignItems: 'start' }}>
                 {(() => {
+                  const catalogueExamens = typeof listeExamens !== 'undefined' ? listeExamens : [];
+
                   const candidatsAvecNotes = (apprenants || []).filter((app) => {
                     const idApp = Number(app.id_apprenant ?? app.id);
                     return idsApprenantsAvecNotes.map(Number).includes(idApp);
@@ -3410,10 +4113,29 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                     return !q || nomA.includes(q) || prenomA.includes(q) || imA.includes(q);
                   });
 
+                  const dossiersGroupes = candidatsFiltres.reduce((acc, app) => {
+                    const idExamApp = app.examen_id ?? app.id_examen;
+                    const examObj = catalogueExamens.find((ex) => Number(ex.id_examen ?? ex.id) === Number(idExamApp));
+                    const nomDossier = String(
+                      app.nom_examen || app.nom_exam || app.examen || examObj?.nom_exam || examObj?.nom_examen || 'AUTRES EXAMENS'
+                    ).trim().toUpperCase();
+
+                    const nomSession = String(
+                      app.session || app.session_examen || app.annee_scolaire || app.annee || 'Session non définie'
+                    ).trim();
+
+                    if (!acc[nomDossier]) acc[nomDossier] = {};
+                    if (!acc[nomDossier][nomSession]) acc[nomDossier][nomSession] = [];
+                    acc[nomDossier][nomSession].push(app);
+                    return acc;
+                  }, {});
+
+                  const nomsDossiers = Object.keys(dossiersGroupes).sort();
+
                   return (
                     <div style={{ backgroundColor: '#ffffff', borderRadius: '8px', border: '1px solid #dadce0', padding: '16px' }}>
                       <h4 style={{ margin: '0 0 12px 0', color: '#002f6c' }}>
-                        Candidats avec Notes Importées ({candidatsAvecNotes.length})
+                        Dossiers des Notes par Examen ({nomsDossiers.length})
                       </h4>
 
                       <input
@@ -3424,45 +4146,149 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                         style={{ width: '100%', padding: '8px 12px', borderRadius: '4px', border: '1px solid #ccc', marginBottom: '12px', boxSizing: 'border-box' }}
                       />
 
-                      <div style={{ maxHeight: '460px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                        {candidatsFiltres.length === 0 ? (
+                      <div style={{ maxHeight: '480px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                        {nomsDossiers.length === 0 ? (
                           <div style={{ textAlign: 'center', padding: '30px 15px', color: '#777', fontSize: '0.84rem', fontStyle: 'italic', backgroundColor: '#f8f9fa', borderRadius: '6px' }}>
-                            📭 Aucune note n'a encore été importée pour les apprenants inscrits.
+                            📭 Aucun dossier de notes importées disponible.
                           </div>
                         ) : (
-                          candidatsFiltres.map((app) => {
-                            const idApp = app.id_apprenant ?? app.id;
-                            const estSelectionne = (selectedApprenantNote?.id_apprenant ?? selectedApprenantNote?.id) === idApp;
-                            const nomAffiche = `${app.nom || app.nom_apprenant || ''} ${app.prenom || app.prenom_apprenant || ''}`.trim();
-                            const imAffiche = app.im || app.im_apprenant || app.matricule || 'Sans IM';
-                            const examAffiche = app.nom_examen || app.nom_exam || app.examen || 'Examen';
+                          nomsDossiers.map((nomDossier) => {
+                            const sessionsObj = dossiersGroupes[nomDossier];
+                            const nomsSessions = Object.keys(sessionsObj).sort().reverse(); // Sessions les plus récentes en haut
+                            const totalCandidatsExam = nomsSessions.reduce((sum, s) => sum + sessionsObj[s].length, 0);
+                            const estExamOuvert = Boolean(searchNoteApprenant.trim()) || Boolean(dossiersExamensOuverts[nomDossier]);
 
                             return (
-                              <div
-                                key={idApp}
-                                onClick={() => consulterReleveApprenant(app)}
-                                style={{
-                                  padding: '10px 12px',
-                                  borderRadius: '6px',
-                                  border: estSelectionne ? '1.5px solid #1a73e8' : '1px solid #e8eaed',
-                                  backgroundColor: estSelectionne ? '#e8f0fe' : '#f8f9fa',
-                                  cursor: 'pointer',
-                                  display: 'flex',
-                                  justifyContent: 'space-between',
-                                  alignItems: 'center'
-                                }}
-                              >
-                                <div>
-                                  <div style={{ fontWeight: 'bold', fontSize: '0.88rem', color: '#202124' }}>
-                                    {nomAffiche}
-                                  </div>
-                                  <div style={{ fontSize: '0.76rem', color: '#5f6368' }}>
-                                    <strong>{imAffiche}</strong> • {examAffiche}
-                                  </div>
+                              <div key={nomDossier} style={{ border: '1px solid #dadce0', borderRadius: '6px', overflow: 'hidden' }}>
+                               
+                                <div
+                                  onClick={() => toggleDossierExamen(nomDossier)}
+                                  style={{
+                                    backgroundColor: estExamOuvert ? '#e8f0fe' : '#f1f3f4',
+                                    padding: '10px 12px',
+                                    cursor: 'pointer',
+                                    display: 'flex',
+                                    justifyContent: 'space-between',
+                                    alignItems: 'center',
+                                    fontWeight: 'bold',
+                                    color: '#002f6c',
+                                    fontSize: '0.9rem'
+                                  }}
+                                >
+                                  <span style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                    <span>{estExamOuvert ? '📂' : '📁'}</span>
+                                    <span>Examen : {nomDossier}</span>
+                                  </span>
+                                  <span style={{ fontSize: '0.75rem', backgroundColor: '#002f6c', color: '#fff', padding: '2px 8px', borderRadius: '10px' }}>
+                                    {totalCandidatsExam} candidat(s)
+                                  </span>
                                 </div>
-                                <span style={{ fontSize: '0.74rem', fontWeight: 'bold', padding: '3px 8px', borderRadius: '10px', backgroundColor: '#ffffff', color: '#002f6c', border: '1px solid #dadce0' }}>
-                                  {app.mention || 'Consulter'}
-                                </span>
+
+                                {estExamOuvert && (
+                                  <div style={{ padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: '8px', backgroundColor: '#ffffff' }}>
+                                    {nomsSessions.map((nomSession) => {
+                                      const cleSession = `${nomDossier}_${nomSession}`;
+                                      const listeSession = sessionsObj[nomSession];
+                                      const estSessionOuverte = Boolean(searchNoteApprenant.trim()) || Boolean(dossiersSessionsOuverts[cleSession]);
+
+                                      return (
+                                        <div key={cleSession} style={{ borderLeft: '2px solid #1a73e8', paddingLeft: '10px', marginLeft: '6px' }}>
+                                          <div
+                                            onClick={() => toggleDossierSession(cleSession)}
+                                            style={{
+                                              backgroundColor: estSessionOuverte ? '#f1f6fe' : '#f8f9fa',
+                                              border: '1px solid #d2e3fc',
+                                              borderRadius: '5px',
+                                              padding: '7px 10px',
+                                              cursor: 'pointer',
+                                              display: 'flex',
+                                              justifyContent: 'space-between',
+                                              alignItems: 'center',
+                                              fontWeight: '600',
+                                              fontSize: '0.83rem',
+                                              color: '#185abc'
+                                            }}
+                                          >
+                                            <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                              <span>{estSessionOuverte ? '▾' : '▸'}</span>
+                                              <span>📅 Session : {nomSession}</span>
+                                            </span>
+
+                                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                              <span style={{ fontSize: '0.72rem', color: '#1a73e8', fontWeight: 'bold' }}>
+                                                {listeSession.length}
+                                              </span>
+
+                                              <button
+                                                type="button"
+                                                onClick={(e) => handleSupprimerNotesSession(e, nomDossier, nomSession, listeSession)}
+                                                title={`Supprimer toutes les notes de la session ${nomSession}`}
+                                                style={{
+                                                  backgroundColor: 'transparent',
+                                                  border: 'none',
+                                                  color: '#d93025',
+                                                  cursor: 'pointer',
+                                                  padding: '2px 5px',
+                                                  borderRadius: '4px',
+                                                  fontSize: '0.85rem',
+                                                  display: 'inline-flex',
+                                                  alignItems: 'center',
+                                                  justifyContent: 'center',
+                                                  transition: 'background-color 0.15s'
+                                                }}
+                                                onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#e0a7a2'; }}
+                                                onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = '#fce8e6'; }}
+                                              >
+                                                🗑️
+                                              </button>
+                                            </div>
+                                          </div>
+
+
+                                          {estSessionOuverte && (
+                                            <div style={{ marginTop: '6px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                                              {listeSession.map((app) => {
+                                                const idApp = app.id_apprenant ?? app.id;
+                                                const estSelectionne = (selectedApprenantNote?.id_apprenant ?? selectedApprenantNote?.id) === idApp;
+                                                const nomAffiche = `${app.nom || app.nom_apprenant || ''} ${app.prenom || app.prenom_apprenant || ''}`.trim();
+                                                const imAffiche = app.im || app.im_apprenant || app.matricule || 'Sans IM';
+
+                                                return (
+                                                  <div
+                                                    key={idApp}
+                                                    onClick={() => consulterReleveApprenant(app)}
+                                                    style={{
+                                                      padding: '8px 10px',
+                                                      borderRadius: '5px',
+                                                      border: estSelectionne ? '1.5px solid #1a73e8' : '1px solid #e8eaed',
+                                                      backgroundColor: estSelectionne ? '#e8f0fe' : '#ffffff',
+                                                      cursor: 'pointer',
+                                                      display: 'flex',
+                                                      justifyContent: 'space-between',
+                                                      alignItems: 'center'
+                                                    }}
+                                                  >
+                                                    <div>
+                                                      <div style={{ fontWeight: 'bold', fontSize: '0.84rem', color: '#202124' }}>
+                                                        {nomAffiche}
+                                                      </div>
+                                                      <div style={{ fontSize: '0.74rem', color: '#5f6368' }}>
+                                                        <strong>{imAffiche}</strong>
+                                                      </div>
+                                                    </div>
+                                                    <span style={{ fontSize: '0.72rem', fontWeight: 'bold', padding: '2px 8px', borderRadius: '10px', backgroundColor: '#f8f9fa', color: '#002f6c', border: '1px solid #dadce0' }}>
+                                                      {app.mention || 'Consulter'}
+                                                    </span>
+                                                  </div>
+                                                );
+                                              })}
+                                            </div>
+                                          )}
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                )}
                               </div>
                             );
                           })
@@ -3471,6 +4297,7 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                     </div>
                   );
                 })()}
+
 
                 <div style={{ backgroundColor: '#ffffff', borderRadius: '8px', border: '1px solid #dadce0', padding: '20px' }}>
                   {!selectedApprenantNote ? (
@@ -3591,7 +4418,9 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                   >
                     <option value="Tous">Document : Tous</option>
                     <option value="ATTESTATION">ATTESTATION</option>
+                    <option value="NOTE">RELEVE DE NOTES</option>
                     <option value="DIPLOME"> DIPLÔME</option>
+                    
                   </select>
                 </div>
 
@@ -3641,27 +4470,38 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                   <thead>
                     <tr>
                       <th style={{ width: '40px', textAlign: 'center' }}>
-                        <input
-                          type="checkbox"
-                          checked={(() => {
-                            const catalogue = typeof listeDemandes !== 'undefined' ? listeDemandes : (typeof demandes !== 'undefined' ? demandes : []);
-                            const selectionnables = catalogue.filter(d => !['TERMINER', 'OBTENU', 'EN_COURS', 'EN_TRAITEMENT'].includes((d.statut || "").toUpperCase()));
-                            return selectionnables.length > 0 && (demandesListeCochees || []).length === selectionnables.length;
-                          })()}
-                          onChange={(e) => {
-                            if (e.target.checked) {
-                              const idsSelectionnables = (demandesFiltrees || [])
-                                .filter(d => !['EN_COURS', 'TERMINER', 'OBTENU'].includes((d.statut || "").toUpperCase()))
-                                .map(d => d.id_demande ?? d.id);
-                              setDemandesListeCochees(idsSelectionnables);
-                            } else {
-                              setDemandesListeCochees([]);
-                            }
-                          }}
+                        {(() => {
+                          const statutsVerrouilles = ['EN_COURS', 'TERMINER', 'OBTENU'];
+                          const selectionnables = (demandesFiltrees || []).filter(
+                            (d) => !statutsVerrouilles.includes((d.statut || "").toUpperCase())
+                          );
+                          const idsSelectionnables = selectionnables.map((d, idx) => d.id_demande || d.id || idx);
+                          const toutEstCoche =
+                            idsSelectionnables.length > 0 &&
+                            idsSelectionnables.every((id) => (demandesListeCochees || []).includes(id));
 
-                          style={{ cursor: 'pointer' }}
-                        />
+                          return (
+                            <input
+                              type="checkbox"
+                              disabled={idsSelectionnables.length === 0}
+                              checked={toutEstCoche}
+                              onChange={(e) => {
+                                if (e.target.checked) {
+                                  setDemandesListeCochees(idsSelectionnables);
+                                } else {
+                                  setDemandesListeCochees([]);
+                                }
+                              }}
+                              title="Sélectionner toutes les demandes non encore transférées"
+                              style={{
+                                cursor: idsSelectionnables.length === 0 ? 'not-allowed' : 'pointer',
+                                transform: 'scale(1.1)'
+                              }}
+                            />
+                          );
+                        })()}
                       </th>
+
                       <th>Matricule</th>
                       <th>Nom Complet</th>
                       <th>Document</th>
@@ -3744,27 +4584,7 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
 
                             <td style={{ textAlign: 'center' }}>
                               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '5px' }}>
-                                <button
-                                  type="button"
-                                  className="btn-traiter"
-                                  disabled={estVerrouille}
-                                  onClick={() => {
-                                    setSelectedDemande(dem);
-                                    setShowTraiteModal(true);
-                                  }}
-                                  style={{
-                                    padding: '5px 10px',
-                                    borderRadius: '4px',
-                                    border: '1px solid #dadce0',
-                                    fontWeight: '500',
-                                    fontSize: '0.85rem',
-                                    cursor: estVerrouille ? 'not-allowed' : 'pointer',
-                                    backgroundColor: estVerrouille ? '#f1f3f4' : '#ffffff',
-                                    color: estVerrouille ? '#9aa0a6' : '#202124'
-                                  }}
-                                >
-                                  Traître
-                                </button>
+                                
                                 
                                 <span style={{ cursor: 'pointer', fontWeight: 'bold' }} onClick={(e) => { e.stopPropagation(); setOpenMenuId(openMenuId === idDemUnique ? null : idDemUnique); }}>⋮</span>
                               </div>
@@ -3923,255 +4743,587 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
             />
           )}
 
-
           {activeMenu === 'traitement_attestation' && (
-            <div>
-              <div className="section-title">Traitement des Attestations Provisoires de Réussite</div>                           
-                <div className="search-filter-bar" style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', marginBottom: '20px', alignItems: 'center', backgroundColor: '#ffffff', padding: '15px', borderRadius: '8px', boxShadow: '0 1px 3px rgba(0,0,0,0.05)' }}>                  
+            <div className="tab-content-fade">
+              <div className="dashboard-header-line">
+                <div>
+                  <h1 className="main-dashboard-title">Traitement & Édition des Attestations Provisoires</h1>
+                  <p className="dashboard-subtitle">Génération unique des attestations de réussite après vérification des résultats</p>
+                </div>
+              </div>
+
+              <div style={{
+                display: 'grid',
+                gridTemplateColumns: '1.6fr 1fr 1fr',
+                gap: '14px',
+                marginBottom: '18px',
+                alignItems: 'center'
+              }}>
+                <input
+                  type="text"
+                  placeholder="🔍 Numéro d'inscription ou Nom et Prénoms..."
+                  value={searchAttestationTexte}
+                  onChange={(e) => setSearchAttestationTexte(e.target.value)}
+                  style={{ height: '38px', padding: '0 12px', borderRadius: '6px', border: '1px solid #dadce0', fontSize: '0.85rem', backgroundColor: '#ffffff' }}
+                />
+
+                <select
+                  value={filterAttestationExamen}
+                  onChange={(e) => setFilterAttestationExamen(e.target.value)}
+                  style={{ height: '38px', padding: '0 12px', borderRadius: '6px', border: '1px solid #dadce0', fontSize: '0.85rem', backgroundColor: '#ffffff', color: '#202124' }}
+                >
+                  <option value="">🎓 Tous les Examens</option>
+                  {(listeExamens || []).map((ex) => {
+                    const nomEx = ex.nom_exam || ex.nom_examen || '';
+                    return <option key={ex.id_examen ?? ex.id ?? nomEx} value={nomEx}>{nomEx}</option>;
+                  })}
+                </select>
+
+                <select
+                  value={filterAttestationStatut}
+                  onChange={(e) => setFilterAttestationStatut(e.target.value)}
+                  style={{ height: '38px', padding: '0 12px', borderRadius: '6px', border: '1px solid #dadce0', fontSize: '0.85rem', backgroundColor: '#ffffff', color: '#202124' }}
+                >
+                  <option value="">📌 Tous les Statuts</option>
+                  <option value="EN_COURS">⏳ En cours</option>
+                  <option value="TERMINER">✅ Terminé</option>
+                </select>
+              </div>
+
+              {attestationsCochesIds.length > 0 && (
+                <div style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  backgroundColor: '#e8f0fe',
+                  border: '1px solid #1a73e8',
+                  borderRadius: '6px',
+                  padding: '12px 20px',
+                  marginBottom: '15px'
+                }}>
+                  <span style={{ color: '#002f6c', fontWeight: '600' }}>
+                    <strong>{attestationsCochesIds.length}</strong> attestation(s) sélectionnée(s) pour impression groupée
+                  </span>
+
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <button
+                      type="button"
+                      onClick={telechargerAttestationsGroupesPDF}
+                      style={{ backgroundColor: '#002f6c', color: '#ffffff', border: 'none', borderRadius: '4px', padding: '8px 16px', fontWeight: 'bold', cursor: 'pointer', fontSize: '0.88rem' }}
+                    >
+                      🖨️ Éditer les {attestationsCochesIds.length} Attestations PDF ensemble
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleSupprimerTraitementsAttestationsGroupes}
+                      title="Supprimer les attestations sélectionnées"
+                      style={{ backgroundColor: '#d93025', color: '#ffffff', border: 'none', borderRadius: '4px', padding: '8px 12px', fontWeight: 'bold', cursor: 'pointer', fontSize: '0.88rem' }}
+                    >
+                      🗑️
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {(() => {
+                const sourceDemandes = demandes || [];
+                const listeApp = apprenants || [];
+                const catalogueExamens = listeExamens || [];
+
+                const attestationsEnTraitement = sourceDemandes.filter((d) => {
+                  const docType = String(d.type_document || d.document || '').toUpperCase();
+                  const statut = String(d.statut || '').toUpperCase();
+                  const estAttestation = docType.includes('ATTESTATION');
+                  const estEnvoyeEnTraitement = !['EN ATTENTE', 'EN_ATTENTE', 'REJETÉE', 'REJETEE', 'OBTENU'].includes(statut);
+                  if (!estAttestation || !estEnvoyeEnTraitement) return false;
+
+                  const matriculeDem = String(d.im_apprenant || d.im || d.matricule || '').trim().toUpperCase();
+                  const apprenantLie = listeApp.find((a) => String(a.im || a.im_apprenant || a.matricule || '').trim().toUpperCase() === matriculeDem);
+
+                  const nomComplet = (d.nom_complet || `${d.nom || apprenantLie?.nom || apprenantLie?.nom_apprenant || ''} ${d.prenom || apprenantLie?.prenom || apprenantLie?.prenom_apprenant || ''}`).toLowerCase();
+                  const idExamApp = apprenantLie?.examen_id ?? apprenantLie?.id_examen ?? d.examen_id;
+                  const examTrouve = catalogueExamens.find((ex) => Number(ex.id_examen ?? ex.id) === Number(idExamApp));
+                  const nomExamen = (d.nom_examen || d.examen || apprenantLie?.nom_examen || apprenantLie?.nom_exam || apprenantLie?.examen || examTrouve?.nom_exam || examTrouve?.nom_examen || '').toLowerCase();
+
+                  const q = searchAttestationTexte.trim().toLowerCase();
+                  const matchTexte = !q || matriculeDem.toLowerCase().includes(q) || nomComplet.includes(q);
+                  const matchExam = !filterAttestationExamen || nomExamen === filterAttestationExamen.toLowerCase();
+                  const matchStatut = !filterAttestationStatut
+                    || (filterAttestationStatut === 'TERMINER' && (statut === 'TERMINER' || statut === 'TERMINÉ'))
+                    || (filterAttestationStatut === 'EN_COURS' && statut !== 'TERMINER' && statut !== 'TERMINÉ');
+
+                  return matchTexte && matchExam && matchStatut;
+                });
+
+                const idsEditables = attestationsEnTraitement
+                  .map((demande) => {
+                    const matriculeDem = String(demande.im_apprenant || demande.im || demande.matricule || '').trim().toUpperCase();
+                    const apprenantLie = listeApp.find((a) => String(a.im || a.im_apprenant || a.matricule || '').trim().toUpperCase() === matriculeDem);
+                    return Number(apprenantLie?.id_apprenant ?? apprenantLie?.id ?? demande.id_apprenant);
+                  })
+                  .filter(Boolean);
+
+                return (
+                  <div className="data-table-container">
+                    <table className="data-table">
+                      <thead>
+                        <tr>
+                          <th style={{ width: '45px', textAlign: 'center' }}>
+                            <input
+                              type="checkbox"
+                              disabled={idsEditables.length === 0}
+                              checked={idsEditables.length > 0 && attestationsCochesIds.length === idsEditables.length}
+                              onChange={(e) => setAttestationsCochesIds(e.target.checked ? idsEditables : [])}
+                              style={{ cursor: idsEditables.length === 0 ? 'not-allowed' : 'pointer', transform: 'scale(1.1)' }}
+                            />
+                          </th>
+                          <th>Numéro d'inscription</th>
+                          <th>Nom et Prénoms</th>
+                          <th>Examen</th>
+                          <th>Statut</th>
+                          <th style={{ textAlign: 'center' }}>Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {attestationsEnTraitement.length === 0 ? (
+                          <tr>
+                            <td colSpan="6" className="no-entries" style={{ textAlign: 'center', padding: '25px', color: '#777', fontStyle: 'italic' }}>
+                              Aucune demande d'attestation en attente d'édition.
+                            </td>
+                          </tr>
+                        ) : (
+                          attestationsEnTraitement.map((demande) => {
+                            const matriculeDem = String(demande.im_apprenant || demande.im || demande.matricule || '').trim().toUpperCase();
+                            const apprenantLie = listeApp.find((a) => String(a.im || a.im_apprenant || a.matricule || '').trim().toUpperCase() === matriculeDem);
+
+                            const idApp = Number(apprenantLie?.id_apprenant ?? apprenantLie?.id ?? demande.id_apprenant);
+                            const nomAffiche = demande.nom_complet || `${demande.nom || apprenantLie?.nom || apprenantLie?.nom_apprenant || ''} ${demande.prenom || apprenantLie?.prenom || apprenantLie?.prenom_apprenant || ''}`.trim() || 'Candidat';
+
+                            const idExamApp = apprenantLie?.examen_id ?? apprenantLie?.id_examen ?? demande.examen_id;
+                            const examTrouve = catalogueExamens.find((ex) => Number(ex.id_examen ?? ex.id) === Number(idExamApp));
+                            const examenAffiche = demande.nom_examen || demande.examen || apprenantLie?.nom_examen || apprenantLie?.nom_exam || apprenantLie?.examen || examTrouve?.nom_exam || examTrouve?.nom_examen || 'Non spécifié';
+
+                            const stActuel = String(demande.statut || '').toUpperCase();
+                            const estDejaEdite = ['TERMINER', 'TERMINÉ', 'OBTENU'].includes(stActuel);
+                            const estCoche = Boolean(idApp && attestationsCochesIds.includes(idApp));
+
+                            return (
+                              <tr key={demande.id_demande ?? demande.id} style={{ backgroundColor: estCoche ? '#f1f6fe' : 'transparent' }}>
+                                <td style={{ textAlign: 'center' }}>
+                                  <input
+                                    type="checkbox"
+                                    disabled={!idApp}
+                                    checked={estCoche}
+                                    onChange={(e) => {
+                                      if (!idApp) return;
+                                      setAttestationsCochesIds((prev) => e.target.checked ? [...prev, idApp] : prev.filter((id) => id !== idApp));
+                                    }}
+                                    style={{ cursor: idApp ? 'pointer' : 'not-allowed', transform: 'scale(1.1)' }}
+                                  />
+                                </td>
+                                <td><strong>{matriculeDem || 'N/A'}</strong></td>
+                                <td style={{ fontWeight: '600', color: '#002f6c' }}>{nomAffiche}</td>
+                                <td><strong style={{ color: '#002f6c' }}>{examenAffiche}</strong></td>
+                                <td>
+                                  <span
+                                    className="status-badge"
+                                    style={{
+                                      padding: '4px 10px',
+                                      borderRadius: '12px',
+                                      fontWeight: 'bold',
+                                      fontSize: '0.78rem',
+                                      backgroundColor: estDejaEdite ? '#e6f4ea' : '#e8f0fe',
+                                      color: estDejaEdite ? '#137333' : '#1a73e8'
+                                    }}
+                                  >
+                                    {estDejaEdite ? '✅ Terminé' : demande.statut}
+                                  </span>
+                                </td>
+                                <td style={{ textAlign: 'center' }}>
+                                  <div style={{ display: 'inline-flex', gap: '8px', alignItems: 'center' }}>
+                                    <button
+                                      type="button"
+                                      disabled={!idApp || estDejaEdite}
+                                      onClick={() => telechargerAttestationPDF(idApp, matriculeDem, demande.id_demande ?? demande.id)}
+                                      style={{
+                                        backgroundColor: estDejaEdite ? '#e0e0e0' : '#002f6c',
+                                        color: estDejaEdite ? '#757575' : '#ffffff',
+                                        border: 'none',
+                                        borderRadius: '4px',
+                                        padding: '6px 12px',
+                                        cursor: (!idApp || estDejaEdite) ? 'not-allowed' : 'pointer',
+                                        fontWeight: 'bold',
+                                        fontSize: '0.8rem'
+                                      }}
+                                    >
+                                      {estDejaEdite ? '🔒 Déjà éditée' : '🖨️ Editer pdf'}
+                                    </button>
+
+                                    <button
+                                      type="button"
+                                      onClick={() => handleSupprimerTraitementAttestation(demande, idApp)}
+                                      title="Retirer de la liste de traitement"
+                                      style={{
+                                        backgroundColor: '#d93025',
+                                        color: '#ffffff',
+                                        border: 'none',
+                                        borderRadius: '4px',
+                                        padding: '6px 10px',
+                                        cursor: 'pointer',
+                                        fontWeight: 'bold',
+                                        fontSize: '0.8rem'
+                                      }}
+                                    >
+                                      🗑️
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                );
+              })()}
+            </div>
+          )}
+
+         {activeMenu === 'traitement_releve_notes' && (
+            <div className="tab-content-fade">
+              <div className="dashboard-header-line">
+                <div>
+                  <h1 className="main-dashboard-title">Traitement & Édition des Relevés de Notes</h1>
+                  <p className="dashboard-subtitle">Génération unique des relevés de notes officiels après contrôle du procès-verbal d'examen</p>
+                </div>
+
+                <div style={{
+                  display: 'grid',
+                  gridTemplateColumns: '1.6fr 1fr 1fr',
+                  gap: '14px',
+                  marginBottom: '18px',
+                  alignItems: 'center'
+                }}>
                   <input
                     type="text"
-                    className="search-input"
-                    placeholder="🔍 Rechercher un dossier..."
-                    value={searchTraitement}
-                    onChange={(e) => setSearchTraitement(e.target.value)}
-                    style={{ flex: '1', minWidth: '200px', height: '38px', padding: '0 12px', borderRadius: '6px', border: '1px solid #dadce0', fontSize: '0.90rem' }}
+                    placeholder="🔍 Numéro d'inscription ou Nom et Prénoms..."
+                    value={searchReleveTexte}
+                    onChange={(e) => setSearchReleveTexte(e.target.value)}
+                    style={{
+                      height: '38px',
+                      padding: '0 12px',
+                      borderRadius: '6px',
+                      border: '1px solid #dadce0',
+                      fontSize: '0.85rem',
+                      backgroundColor: '#ffffff'
+                    }}
                   />
 
                   <select
-                    className="filter-select"
-                    value={sessionTraitement}
-                    onChange={(e) => setSessionTraitement(e.target.value)}
-                    style={{ height: '38px', padding: '0 10px', borderRadius: '6px', border: '1px solid #dadce0', backgroundColor: '#ffffff', cursor: 'pointer', fontSize: '0.88rem' }}
+                    value={filterReleveExamen}
+                    onChange={(e) => setFilterReleveExamen(e.target.value)}
+                    style={{
+                      height: '38px',
+                      padding: '0 12px',
+                      borderRadius: '6px',
+                      border: '1px solid #dadce0',
+                      fontSize: '0.85rem',
+                      backgroundColor: '#ffffff',
+                      color: '#202124'
+                    }}
                   >
-                    <option value="Tous"> Session: Toutes</option>
-                    {[...new Set(catalogueGlobal.map(d => d.session).filter(Boolean))].sort((a, b) => b - a).map(annee => (
-                      <option key={annee} value={annee}>{annee}</option>
-                    ))}
+                    <option value=""> Tous les Examens</option>
+                    {(listeExamens || []).map((ex) => {
+                      const nomEx = ex.nom_exam || ex.nom_examen || '';
+                      return (
+                        <option key={ex.id_examen ?? ex.id ?? nomEx} value={nomEx}>
+                          {nomEx}
+                        </option>
+                      );
+                    })}
                   </select>
 
                   <select
-                    className="filter-select"
-                    value={filterDocTraitement}
-                    onChange={(e) => setFilterDocTraitement(e.target.value)}
-                    style={{ height: '38px', padding: '0 10px', borderRadius: '6px', border: '1px solid #dadce0', backgroundColor: '#ffffff', cursor: 'pointer', fontSize: '0.88rem' }}
+                    value={filterReleveStatut}
+                    onChange={(e) => setFilterReleveStatut(e.target.value)}
+                    style={{
+                      height: '38px',
+                      padding: '0 12px',
+                      borderRadius: '6px',
+                      border: '1px solid #dadce0',
+                      fontSize: '0.85rem',
+                      backgroundColor: '#ffffff',
+                      color: '#202124'
+                    }}
                   >
-                    <option value="Tous"> Document: Tous</option>
-                    <option value="ATTESTATION">Attestation</option>
-                    <option value="DIPLOME">Diplôme</option>
-                  </select>
-
-                  <select
-                    className="filter-select"
-                    value={filterCentreTraitement}
-                    onChange={(e) => setFilterCentreTraitement(e.target.value)}
-                    style={{ height: '38px', padding: '0 10px', borderRadius: '6px', border: '1px solid #dadce0', backgroundColor: '#ffffff', cursor: 'pointer', fontSize: '0.88rem', maxWidth: '200px' }}
-                  >
-                    <option value="Tous"> Centre: Tous</option>
-                    {[...new Set(catalogueGlobal.map(d => d.centre_examen || "CENTRE REGIONAL").filter(Boolean))].sort().map(centre => (
-                      <option key={centre} value={centre}>{centre.toUpperCase()}</option>
-                    ))}
-                  </select>
-
-                  <select
-                    className="filter-select"
-                    value={filterStatutTraitement}
-                    onChange={(e) => setFilterStatutTraitement(e.target.value)}
-                    style={{ height: '38px', padding: '0 10px', borderRadius: '6px', border: '1px solid #dadce0', backgroundColor: '#ffffff', cursor: 'pointer', fontSize: '0.88rem' }}
-                  >
-                    <option value="Tous"> Statut: Tous</option>
-                    <option value="EN_COURS"> En traitement</option>
-                    <option value="TERMINER"> Terminé</option>
+                    <option value=""> Tous les Statuts</option>
+                    <option value="EN_COURS">⏳ En cours</option>
+                    <option value="TERMINER">✅ Terminé</option>
                   </select>
                 </div>
+              </div>
 
-
-              <div className="data-table-container">
-                {(demandesTraitementCochees || []).length > 0 && (
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#e8f0fe', border: '1px solid #1a73e8', padding: '12px 20px', borderRadius: '6px', marginBottom: '15px' }}>
-                    <span style={{ color: '#185abc', fontWeight: '600' }}>🖨️ Prêt à imprimer : <strong>{demandesTraitementCochees.length}</strong> attestation(s) en chaîne</span>
+              {relevesCochesIds.length > 0 && (
+                <div style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  backgroundColor: '#e8f0fe',
+                  border: '1px solid #1a73e8',
+                  borderRadius: '6px',
+                  padding: '12px 20px',
+                  marginBottom: '15px'
+                }}>
+                  <span style={{ color: '#002f6c', fontWeight: '600' }}>
+                     <strong>{relevesCochesIds.length}</strong> relevé(s) sélectionné(s) pour impression groupée
+                  </span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                     <button
                       type="button"
-                      onClick={handleImpressionEnMasseAttestations}
-                      style={{ backgroundColor: '#1a73e8', color: '#ffffff', border: 'none', borderRadius: '4px', padding: '8px 16px', fontWeight: 'bold', cursor: 'pointer' }}
+                      onClick={telechargerRelevesNotesGroupesPDF}
+                      style={{
+                        backgroundColor: '#002f6c',
+                        color: '#ffffff',
+                        border: 'none',
+                        borderRadius: '4px',
+                        padding: '8px 16px',
+                        fontWeight: 'bold',
+                        cursor: 'pointer',
+                        fontSize: '0.88rem'
+                      }}
                     >
-                      Imprimer toutes les demandes
+                      🖨️ Éditer les {relevesCochesIds.length} Relevés PDF ensemble
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleSupprimerTraitementsRelevesGroupes}
+                      title="Supprimer les relevés sélectionnés"
+                      style={{
+                        backgroundColor: '#d93025',
+                        color: '#ffffff',
+                        border: 'none',
+                        borderRadius: '4px',
+                        padding: '8px 12px',
+                        fontWeight: 'bold',
+                        cursor: 'pointer',
+                        fontSize: '0.88rem',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center'
+                      }}
+                       onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#e69999'; }}
+                       onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = '#d93025'; }}
+                    >
+                      🗑️
                     </button>
                   </div>
-                )}
+                </div>
+              )}
 
-                <table className="data-table">
-                  <thead>
-                    <tr>
-                      <th style={{ width: '40px', textAlign: 'center' }}>
-                        <input
-                          type="checkbox"
-                          checked={
-                            (() => {
-                              const catalogue = typeof listeDemandes !== 'undefined' ? listeDemandes : (typeof demandes !== 'undefined' ? demandes : []);
-                              const enCours = catalogue.filter(d => (d.statut || "").toUpperCase() === 'EN_COURS' && (d.type_document || "").toUpperCase() === 'ATTESTATION');
-                              return enCours.length > 0 && (demandesTraitementCochees || []).length === enCours.length;
-                            })()
-                          }
-                          onChange={(e) => {
-                            const catalogue = typeof listeDemandes !== 'undefined' ? listeDemandes : (typeof demandes !== 'undefined' ? demandes : []);
-                            if (e.target.checked) {
-                              const idsEnCours = catalogue
-                                .filter(d => (d.statut || "").toUpperCase() === 'EN_COURS' && (d.type_document || "").toUpperCase() === 'ATTESTATION')
-                                .map(d => d.id_demande ?? d.id);
-                              setDemandesTraitementCochees(idsEnCours);
-                            } else {
-                              setDemandesTraitementCochees([]);
-                            }
-                          }}
-                          style={{ cursor: 'pointer' }}
-                        />
-                      </th>
-                      <th>Matrice</th>
-                      <th>Nom complet</th>
-                      <th>Document</th>
-                      <th>Centre d'Examen</th>
-                      <th>Date Dépôt</th>
-                      <th>Statut</th>
-                      <th style={{ textAlign: 'center' }}>Décision Finale</th>
-                    </tr>
-                  </thead>
+              {(() => {
+                const sourceDemandes = demandes || [];
+                const listeApp = typeof apprenants !== 'undefined' ? apprenants : [];
+                const catalogueExamens = typeof listeExamens !== 'undefined' ? listeExamens : [];
+
+                const relevesEnTraitement = sourceDemandes.filter((d) => {
+                  const docType = String(d.type_document || d.document || '').toUpperCase();
+                  const statut = String(d.statut || '').toUpperCase();
+                  const estReleve = docType.includes('RELEVE') || docType.includes('NOTE');
+                  const estEnvoyeEnTraitement = !['EN ATTENTE', 'EN_ATTENTE', 'REJETÉE', 'REJETEE', 'OBTENU'].includes(statut);
+                  if (!estReleve || !estEnvoyeEnTraitement) return false;
+
+                  const matriculeDem = String(d.im_apprenant || d.im || d.matricule || '').trim().toUpperCase();
+                  const apprenantLie = listeApp.find((a) => String(a.im || a.im_apprenant || a.matricule || '').trim().toUpperCase() === matriculeDem);
+
+                  const nomComplet = (d.nom_complet || `${d.nom || apprenantLie?.nom || apprenantLie?.nom_apprenant || ''} ${d.prenom || apprenantLie?.prenom || apprenantLie?.prenom_apprenant || ''}`).toLowerCase();
                   
-                  <tbody>
-                    {(() => {
-                        const fluxFiltreReal = (typeof attestationsTraiteesFiltrees !== 'undefined' ? attestationsTraiteesFiltrees : [])
-                          .filter(d => (d.type_document || "").toUpperCase() === 'ATTESTATION');
+                  const idExamApp = apprenantLie?.examen_id ?? apprenantLie?.id_examen ?? d.examen_id;
+                  const examTrouve = catalogueExamens.find((ex) => Number(ex.id_examen ?? ex.id) === Number(idExamApp));
+                  const nomExamen = (d.nom_examen || d.examen || apprenantLie?.nom_examen || apprenantLie?.nom_exam || apprenantLie?.examen || examTrouve?.nom_exam || examTrouve?.nom_examen || '').toLowerCase();
 
-                        if (fluxFiltreReal.length === 0) {
-                          return <tr><td colSpan="8" className="no-entries" style={{ padding: '2rem', textAlign: 'center', color: '#5f6368' }}>🔍 Aucun dossier d'attestation ne correspond à vos critères de recherche.</td></tr>;
-                        }
+                  const q = searchReleveTexte.trim().toLowerCase();
+                  const matchTexte = !q || matriculeDem.toLowerCase().includes(q) || nomComplet.includes(q);
+                  const matchExam = !filterReleveExamen || nomExamen === filterReleveExamen.toLowerCase();
+                  const matchStatut = !filterReleveStatut
+                    || (filterReleveStatut === 'TERMINER' && (statut === 'TERMINER' || statut === 'TERMINÉ'))
+                    || (filterReleveStatut === 'EN_COURS' && statut !== 'TERMINER' && statut !== 'TERMINÉ');
 
-                        return fluxFiltreReal.map((dem, index) => {
-                          const statutAffiche = (dem.statut || "EN_COURS").toString().toUpperCase();
-                          const idDemUnique = dem.id_demande ?? dem.id ?? index;
-                          const isDemCochee = typeof demandesTraitementCochees !== 'undefined' && (demandesTraitementCochees || []).includes(idDemUnique);
+                  return matchTexte && matchExam && matchStatut;
+                });
 
-                        return (
-                          <tr key={idDemUnique} style={{ backgroundColor: isDemCochee ? '#f8f9fa' : 'transparent' }}>
-                            <td style={{ textAlign: 'center' }}>
-                              <input
-                                type="checkbox"
-                                checked={isDemCochee}
-                                onChange={(e) => {
-                                  if (typeof setDemandesTraitementCochees !== 'undefined') {
-                                    if (e.target.checked) {
-                                      setDemandesTraitementCochees(prev => [...(prev || []), idDemUnique]);
-                                    } else {
-                                      setDemandesTraitementCochees(prev => (prev || []).filter(id => id !== idDemUnique));
-                                    }
-                                  }
-                                }}
-                                style={{ cursor: 'pointer', transform: 'scale(1.1)' }}
-                              />
+                const idsEditables = relevesEnTraitement
+                  .map((demande) => {
+                    const matriculeDem = String(demande.im_apprenant || demande.im || demande.matricule || '').trim().toUpperCase();
+                    const apprenantLie = listeApp.find((a) => String(a.im || a.im_apprenant || a.matricule || '').trim().toUpperCase() === matriculeDem);
+                    return Number(apprenantLie?.id_apprenant ?? apprenantLie?.id ?? demande.id_apprenant);
+                  })
+                  .filter(Boolean);
+
+
+
+                return (
+                  <div className="data-table-container">
+                    <table className="data-table">
+                      <thead>
+                        <tr>
+                          <th style={{ width: '45px', textAlign: 'center' }}>
+                            <input
+                              type="checkbox"
+                              disabled={idsEditables.length === 0}
+                              checked={idsEditables.length > 0 && relevesCochesIds.length === idsEditables.length}
+                              onChange={(e) => {
+                                if (e.target.checked) {
+                                  setRelevesCochesIds(idsEditables);
+                                } else {
+                                  setRelevesCochesIds([]);
+                                }
+                              }}
+                              style={{ cursor: idsEditables.length === 0 ? 'not-allowed' : 'pointer', transform: 'scale(1.1)' }}
+                            />
+                          </th>
+                          <th>Numéro d'inscription</th>
+                          <th>Nom et Prénoms</th>
+                          <th>Examen</th>
+                          <th>Statut</th>
+                          <th style={{ textAlign: 'center' }}>Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {relevesEnTraitement.length === 0 ? (
+                          <tr>
+                            <td colSpan="6" className="no-entries" style={{ textAlign: 'center', padding: '25px', color: '#777', fontStyle: 'italic' }}>
+                              Aucune demande de relevé de notes en attente d'édition.
                             </td>
-                            <td><strong>{dem.im_apprenant}</strong></td>
-                            <td style={{ fontWeight: '500' }}>{dem.nom_complet}</td>
-                            <td><span className="type-badge" style={{ backgroundColor: '#f1f3f4', padding: '3px 6px', borderRadius: '4px', fontSize: '0.82rem', fontWeight: '500' }}>{dem.type_document}</span></td>
-                            <td>{dem.centre_examen || "CENTRE REGIONAL"}</td>
-                            <td>{dem.date_depot}</td>
-                            <td>
-                              <span className="status-badge" style={{ 
-                                padding: '4px 8px', borderRadius: '4px', fontWeight: 600, fontSize: '0.85rem',
-                                backgroundColor: statutAffiche === 'TERMINER' ? '#e6f4ea' : '#e8f0fe', 
-                                color: statutAffiche === 'TERMINER' ? '#137333' : '#1a73e8' 
-                              }}>
-                                {statutAffiche === 'TERMINER' ? '✅ Terminé' : ' En traitement'}
-                              </span>
-                            </td>
-                            
-                            <td style={{ textAlign: 'center', position: 'relative' }}>
-                              {statutAffiche === 'TERMINER' ? (
-                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px' }}>
-                                  
-                                  <span 
-                                    className="date-delivrance-badge"
-                                    style={{
-                                      backgroundColor: '#f1f3f4',
-                                      color: '#3c4043',
-                                      padding: '6px 12px',
-                                      borderRadius: '4px',
-                                      fontSize: '0.85rem',
-                                      fontWeight: '600',
-                                      border: '1px solid #dadce0',
-                                      display: 'inline-block'
-                                    }}
-                                  >
-                                    🖨️ Délivré le {dem.date_depot || new Date().toLocaleDateString('fr-FR')}
-                                  </span>
+                          </tr>
+                        ) : (
+                          relevesEnTraitement.map((demande) => {
+                            const matriculeDem = String(demande.im_apprenant || demande.im || demande.matricule || '').trim().toUpperCase();
+                            const apprenantLie = listeApp.find((a) => String(a.im || a.im_apprenant || a.matricule || '').trim().toUpperCase() === matriculeDem);
 
-                                  <span 
-                                    style={{ cursor: 'pointer', fontSize: '1.2rem', padding: '0 4px', fontWeight: 'bold', color: '#5f6368' }}
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      if (typeof setOpenTraitementMenuId !== 'undefined') {
-                                        setOpenTraitementMenuId(typeof openTraitementMenuId !== 'undefined' && openTraitementMenuId === idDemUnique ? null : idDemUnique);
-                                      } else if (typeof setOpenMenuId !== 'undefined') {
-                                        setOpenMenuId(typeof openMenuId !== 'undefined' && openMenuId === idDemUnique ? null : idDemUnique);
+                            const idApp = Number(apprenantLie?.id_apprenant ?? apprenantLie?.id ?? demande.id_apprenant);
+                            const nomAffiche = demande.nom_complet
+                              || `${demande.nom || apprenantLie?.nom || apprenantLie?.nom_apprenant || ''} ${demande.prenom || apprenantLie?.prenom || apprenantLie?.prenom_apprenant || ''}`.trim()
+                              || 'Candidat';
+
+                            const idExamApp = apprenantLie?.examen_id ?? apprenantLie?.id_examen ?? demande.examen_id;
+                            const examTrouve = catalogueExamens.find((ex) => Number(ex.id_examen ?? ex.id) === Number(idExamApp));
+                            const examenAffiche = demande.nom_examen
+                              || demande.examen
+                              || apprenantLie?.nom_examen
+                              || apprenantLie?.nom_exam
+                              || apprenantLie?.examen
+                              || examTrouve?.nom_exam
+                              || examTrouve?.nom_examen
+                              || 'Non spécifié';
+
+                            const stActuel = String(demande.statut || '').toUpperCase();
+                            const estDejaEdite = ['TERMINER', 'TERMINÉ', 'OBTENU'].includes(stActuel);
+                            const estCoche = !estDejaEdite && Boolean(idApp) && relevesCochesIds.includes(idApp);
+
+                            return (
+                              <tr key={demande.id_demande ?? demande.id} style={{ backgroundColor: estCoche ? '#f1f6fe' : 'transparent' }}>
+                                <td style={{ textAlign: 'center' }}>
+                                  <input
+                                    type="checkbox"
+                                    disabled={!idApp || estDejaEdite}
+                                    checked={estCoche}
+                                    onChange={(e) => {
+                                      if (!idApp || estDejaEdite) return;
+                                      if (e.target.checked) {
+                                        setRelevesCochesIds((prev) => [...prev, idApp]);
+                                      } else {
+                                        setRelevesCochesIds((prev) => prev.filter((id) => id !== idApp));
                                       }
                                     }}
-                                  >
-                                    ⋮
-                                  </span>
-
-                                  {((typeof openTraitementMenuId !== 'undefined' && openTraitementMenuId === idDemUnique) || (typeof openMenuId !== 'undefined' && openMenuId === idDemUnique)) && (
-                                    <div className="dropdown-action-menu" style={{
-                                      position: 'absolute', right: '10px', top: '35px', backgroundColor: '#ffffff',
-                                      border: '1px solid #dadce0', borderRadius: '4px', boxShadow: '0 2px 6px rgba(0,0,0,0.15)',
-                                      zIndex: 100, minWidth: '130px', padding: '4px 0'
-                                    }}>
-                                      <button
-                                        type="button"
-                                        className="dropdown-action-item btn-item-delete"
-                                        style={{ width: '100%', border: 'none', background: 'none', padding: '8px 12px', textAlign: 'left', fontSize: '0.85rem', cursor: 'pointer', color: '#d93025' }}
-                                        onClick={async () => {
-                                          if (window.confirm(`⚠️ Annuler et supprimer définitivement l'archivage de la demande de ${dem.nom_complet} ?`)) {
-                                            try {
-                                              const idCible = dem.id_demande ?? dem.id;
-                                              await API.delete(`/demandes/supprimer/${idCible}`);
-                                              if (typeof chargerDemandes === 'function') await chargerDemandes();
-                                            } catch (err) {
-                                              alert("Erreur lors de la suppression.");
-                                            }
-                                          }
-                                          if (typeof setOpenTraitementMenuId !== 'undefined') setOpenTraitementMenuId(null);
-                                          if (typeof setOpenMenuId !== 'undefined') setOpenMenuId(null);
+                                    style={{ cursor: (!idApp || estDejaEdite) ? 'not-allowed' : 'pointer', transform: 'scale(1.1)' }}
+                                  />
+                                </td>
+                                <td><strong>{matriculeDem || 'N/A'}</strong></td>
+                                <td style={{ fontWeight: '600', color: '#002f6c' }}>{nomAffiche}</td>
+                                <td><strong style={{ color: '#002f6c' }}>{examenAffiche}</strong></td>
+                                <td>
+                                  {(() => {
+                                    const st = String(demande.statut || '').toUpperCase();
+                                    const estTermine = st === 'TERMINER' || st === 'TERMINÉ' || st === 'PRETE';
+                                    return (
+                                      <span
+                                        className="status-badge"
+                                        style={{
+                                          padding: '4px 10px',
+                                          borderRadius: '12px',
+                                          fontWeight: 'bold',
+                                          fontSize: '0.78rem',
+                                          backgroundColor: estTermine ? '#e6f4ea' : '#e8f0fe',
+                                          color: estTermine ? '#137333' : '#1a73e8'
                                         }}
                                       >
-                                        🗑️ Supprimer
-                                      </button>
-                                    </div>
-                                  )}
-                                </div>
-                              ) : (
-                                <button
-                                  type="button"
-                                  style={{ backgroundColor: '#1a73e8', color: '#ffffff', border: 'none', borderRadius: '4px', padding: '6px 12px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.85rem' }}
-                                  onClick={async () => {
-                                    if (typeof ImprimerEtValiderAttestation === 'function') {
-                                      await ImprimerEtValiderAttestation(dem);
-                                    }
-                                  }}
-                                >
-                                  🖨️ Imprimer
-                                </button>
-                              )}
-                            </td>
-                       </tr>
-                        );
-                      });
-                    })()}
-                  </tbody>
+                                        {estTermine ? '✅ Terminé' : demande.statut}
+                                      </span>
+                                    );
+                                  })()}
+                                </td>
 
+                                <td style={{ textAlign: 'center' }}>
+                                  <div style={{ display: 'inline-flex', gap: '8px' }}>
+                                    <button
+                                      type="button"
+                                      disabled={!idApp || estDejaEdite}
+                                      onClick={() => telechargerReleveNotesPDF(idApp, matriculeDem, demande.id_demande ?? demande.id)}
+                                      title={estDejaEdite ? "Relevé de notes déjà édité (limité à 1 seul exemplaire)" : "Générer le relevé PDF"}
+                                      style={{
+                                        backgroundColor: estDejaEdite ? '#e0e0e0' : '#002f6c',
+                                        color: estDejaEdite ? '#757575' : '#ffffff',
+                                        border: 'none',
+                                        borderRadius: '4px',
+                                        padding: '6px 12px',
+                                        cursor: (!idApp || estDejaEdite) ? 'not-allowed' : 'pointer',
+                                        fontWeight: 'bold',
+                                        fontSize: '0.8rem'
+                                      }}
+                                    >
+                                      {estDejaEdite ? '🔒 Déjà édité' : '🖨️ Editer pdf'}
+                                    </button>
 
-                </table>
-              </div>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleSupprimerTraitementReleve(demande, idApp)}
+                                      title="Retirer de la liste de traitement"
+                                      style={{
+                                        backgroundColor: '#d93025',
+                                        color: '#ffffff',
+                                        border: 'none',
+                                        borderRadius: '4px',
+                                        padding: '6px 12px',
+                                        cursor: 'pointer',
+                                        fontWeight: 'bold',
+                                        fontSize: '0.8rem',
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        gap: '4px'
+                                      }}
+                                      onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#e69999'; }}
+                                      onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = '#d93025'; }}
+                                    >
+                                      🗑️ 
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                );
+              })()}
             </div>
           )}
-        
+
+
          {activeMenu === 'traitement_diplome' && (
             <div>
               <div className="section-title">Homologation et Signature des Diplômes Nationaux</div>
@@ -5017,6 +6169,8 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                                       borderRadius: '6px',
                                       cursor: 'pointer'
                                     }}
+                                    onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#e69999'; }}
+                                    onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = '#d93025'; }}
                                   >
                                     🗑️
                                   </button>
@@ -5036,7 +6190,7 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
 
           
         
-          {activeMenu === 'liste_secteurs' && (
+         {activeMenu === 'liste_secteurs' && (
             <div>
               <div className="section-title">Nomenclature des Secteurs d'Enseignement Technique</div>
               
@@ -5052,8 +6206,13 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                 <button 
                   className="btn-action-top" 
                   style={{ display: 'flex', alignItems: 'center', gap: '6px', height: '38px', padding: '0 16px' }}
-                  onClick={() => { setSecteurModalMode('ajouter'); setSelectedSecteur(null); setShowSecteurModal(true); }}
-                >
+                  onClick={() => {
+                  setSecteurModalMode('ajouter');
+                  setSelectedSecteur(null);
+                  setSecteurEtabsCoches([]);
+                  setShowSecteurModal(true);
+                }}
+>
                   ➕ Ajouter un Secteur
                 </button>
               </div>
@@ -5064,7 +6223,7 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                     <tr>
                       <th>Code Secteur (ID)</th>
                       <th>Nom du Secteur</th>
-                      <th>Établissement de Rattachement</th>
+                      <th>Établissements de Rattachement</th>
                       <th>Description</th>
                       <th style={{ textAlign: 'center' }}>Actions</th>
                     </tr>
@@ -5080,23 +6239,49 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                       secteursVisualises.map((sec, index) => {
                         const idActuel = sec.id_secteur ?? sec.id ?? index;
 
-                        const etablissementTrouve = (listeEtablissements || []).find(e => {
-                          const idBddEtab = e.id_etablissement ?? e.id ?? e.id_centre ?? e.centre_id;
-                          const idTargetSecteur = sec.etablissement_id ?? sec.centre_id;
-                          
-                          return idBddEtab?.toString() === idTargetSecteur?.toString();
-                        });
+                        const idsEtabsLies = Array.isArray(sec.etablissements_ids) && sec.etablissements_ids.length > 0
+                          ? sec.etablissements_ids
+                          : (sec.etablissement_id ? [sec.etablissement_id] : []);
 
-                        const nomEtab = etablissementTrouve 
-                          ? (etablissementTrouve.nom_etablissement || etablissementTrouve.nom || etablissementTrouve.nom_centre) 
-                          : `Établissement N° ${sec.etablissement_id || 'Inconnu'}`;
+                        const nomsEtabsLies = idsEtabsLies.map((idTarget) => {
+                          const etabTrouve = (listeEtablissements || []).find((e) => {
+                            const idBddEtab = e.id_etablissement ?? e.id ?? e.id_centre ?? e.centre_id;
+                            return idBddEtab?.toString() === idTarget?.toString();
+                          });
+                          return etabTrouve
+                            ? (etabTrouve.nom_etablissement || etabTrouve.nom || etabTrouve.nom_centre)
+                            : `Établissement N° ${idTarget}`;
+                        });
 
                         return (
                           <tr key={idActuel}>
                             <td><strong>SEC-{idActuel}</strong></td>
                             <td style={{ color: '#002f6c', fontWeight: '600' }}>{sec.nom_secteur}</td>
                             
-                            <td style={{ fontWeight: '500', color: '#3c4043' }}>{nomEtab}</td>
+                            <td>
+                              {nomsEtabsLies.length === 0 ? (
+                                <span style={{ color: '#9aa0a6', fontStyle: 'italic', fontSize: '0.82rem' }}>Aucun rattachement</span>
+                              ) : (
+                                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                                  {nomsEtabsLies.map((nom, idxBadge) => (
+                                    <span
+                                      key={idxBadge}
+                                      style={{
+                                        backgroundColor: '#e8f0fe',
+                                        color: '#185abc',
+                                        border: '1px solid #d2e3fc',
+                                        padding: '3px 9px',
+                                        borderRadius: '12px',
+                                        fontSize: '0.78rem',
+                                        fontWeight: '600'
+                                      }}
+                                    >
+                                      🏫 {nom}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+                            </td>
                             
                             <td>
                               <span style={{ fontSize: '0.85rem', color: '#5f6368', fontStyle: 'italic' }}>
@@ -5126,8 +6311,13 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                                     className="dropdown-action-item" 
                                     style={{ width: '100%', border: 'none', background: 'none', padding: '8px 12px', textAlign: 'left', fontSize: '0.85rem', cursor: 'pointer', color: '#3c4043' }}
                                     onClick={() => {
+                                      const idsInitiaux = Array.isArray(sec.etablissements_ids) && sec.etablissements_ids.length > 0
+                                        ? sec.etablissements_ids.map(Number)
+                                        : (sec.etablissement_id ? [Number(sec.etablissement_id)] : []);
+
                                       setSelectedSecteur(sec);
                                       setSecteurModalMode('modifier');
+                                      setSecteurEtabsCoches(idsInitiaux);
                                       setShowSecteurModal(true);
                                       setOpenSecteurMenuId(null);
                                     }}
@@ -5155,7 +6345,6 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                   </tbody>
                 </table>
               </div>
-
             </div>
           )}
 
@@ -5871,41 +7060,6 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                            <button
                               type="button"
                               onClick={async () => {
-                                const telDest = (chefEditForm.telephone || selectedChefView.chef.tel_chefcentre || '').trim();
-                                const emailDest = (chefEditForm.email || selectedChefView.chef.mail_chefcentre || 'chef@dretfp.mg').trim();
-                                const nomDest = `${chefEditForm.nom || selectedChefView.chef.nom_chefcentre || ''} ${chefEditForm.prenom || selectedChefView.chef.prenom_chefcentre || ''}`.trim();
-                                const userDest = chefEditForm.username || selectedChefView.chef.username || '';
-
-                                if (!telDest) {
-                                  alert("⚠️ Aucun numéro de téléphone renseigné pour ce responsable.");
-                                  return;
-                                }
-
-                                try {
-                                  await API.post('/chefs-centre/envoyer-acces-whatsapp', {
-                                    destinataire: emailDest,
-                                    nom_complet: nomDest,
-                                    username: userDest,
-                                    telephone: telDest
-                                  });
-                                  marquerAccesEnvoye(selectedChefView.chef, 'whatsapp');
-                                  alert(`✅ Message WhatsApp envoyé automatiquement au ${telDest} !`);
-                                } catch (err) {
-                                  alert(err.response?.data?.detail || "❌ Erreur lors de l'envoi WhatsApp (vérifiez la configuration API).");
-                                }
-                              }}
-                              style={{
-                                backgroundColor: '#25d366', color: '#ffffff', border: 'none', borderRadius: '4px',
-                                padding: '10px', fontWeight: 'bold', cursor: 'pointer', display: 'flex',
-                                alignItems: 'center', justifyContent: 'center', gap: '8px'
-                              }}
-                            >
-                              <span>💬</span> Envoyer ses accès par WhatsApp
-                           </button>
-
-                           <button
-                              type="button"
-                              onClick={async () => {
                                 const userACopier = chefEditForm.username || selectedChefView.chef.username || '';
                                 if (!userACopier) {
                                   alert("⚠️ Aucun identifiant disponible.");
@@ -5941,7 +7095,15 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                               onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#f1f3f4'; }}
                               onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = '#ffffff'; }}
                             >
-                              <span>📋</span> Copier son identifiant
+                              <span>📋</span> Copier son identifiant docs
+                           </button>
+
+                           <button
+                              type="button"
+                              onClick={() => setSelectedChefView(null)}
+                              style={{ padding: '8px 14px', backgroundColor: '#dadce0', border: '1px solid #dadce0', borderRadius: '4px', cursor: 'pointer', fontWeight: '600', color: '#333' }}
+                            >
+                              <span> ← </span> Fermer ce Chef de Centre 
                            </button>
 
                            <button
@@ -5987,6 +7149,8 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                             >
                               <span>🗑️</span> Révoquer ce Chef de Centre
                            </button>
+
+                           
 
                         </div>
                       </div>
@@ -7278,19 +8442,19 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
               <button className="btn-close-modal" onClick={() => { setSelectedApprenant(null); setModalMode(''); }} style={{ background: 'none', border: 'none', color: '#fff', fontSize: '1.5rem', cursor: 'pointer' }}>&times;</button>
             </div>
 
-            <div className="modal-body" style={{ padding: '1.5rem', maxHeight: '70vh', overflowY: 'auto' }}>
+            <div className="modal-body" style={{ padding: '1.5rem', maxHeight: '72vh', overflowY: 'auto' }}>
               <form className="modal-form-grid" onSubmit={(e) => e.preventDefault()}>
                 
                 <div className="modal-field">
                   <label>N° IM (Matricule)</label>
-                  <input type="text" value={selectedApprenant.im_apprenant || ''} readOnly style={{ background: '#f1f3f4', fontWeight: 'bold' }} />
+                  <input type="text" value={selectedApprenant.im_apprenant || selectedApprenant.im || ''} readOnly style={{ background: '#f1f3f4', fontWeight: 'bold' }} />
                 </div>
 
                 <div className="modal-field">
                   <label>Nom de l'Apprenant</label>
                   <input 
                     type="text" 
-                    defaultValue={selectedApprenant.nom_apprenant || ''} 
+                    defaultValue={selectedApprenant.nom_apprenant || selectedApprenant.nom || ''} 
                     readOnly={modalMode === 'details'} 
                     id="edit_nom"
                     style={{ background: modalMode === 'details' ? '#f1f3f4' : '#fff' }}
@@ -7301,7 +8465,7 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                   <label>Prénoms</label>
                   <input 
                     type="text" 
-                    defaultValue={selectedApprenant.prenom_apprenant || ''} 
+                    defaultValue={selectedApprenant.prenom_apprenant || selectedApprenant.prenom || ''} 
                     readOnly={modalMode === 'details'} 
                     id="edit_prenom"
                     style={{ background: modalMode === 'details' ? '#f1f3f4' : '#fff' }}
@@ -7311,19 +8475,46 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                 <div className="modal-field">
                   <label>Date de Naissance</label>
                   <input 
+                    key={`date_${selectedApprenant.id_apprenant || selectedApprenant.id}_${modalMode}`}
                     type={modalMode === 'details' ? 'text' : 'date'} 
-                    defaultValue={selectedApprenant.date_naiss || ''} 
+                    defaultValue={(() => {
+                      const rawDate = String(selectedApprenant.date_naiss || selectedApprenant.date_naissance || '').trim();
+                      if (!rawDate) return '';
+
+                      if (modalMode !== 'details') {
+                        const dateSeule = rawDate.split(' ')[0];
+                        
+                        if (dateSeule.includes('/')) {
+                          const [jour, mois, annee] = dateSeule.split('/');
+                          if (annee && mois && jour) {
+                            return `${annee}-${mois.padStart(2, '0')}-${jour.padStart(2, '0')}`;
+                          }
+                        }
+                        if (dateSeule.includes('-')) {
+                          const morceaux = dateSeule.split('-');
+                          if (morceaux.length === 3 && morceaux[0].length === 2) {
+                            return `${morceaux[2]}-${morceaux[1].padStart(2, '0')}-${morceaux[0].padStart(2, '0')}`;
+                          }
+                        }
+                        return dateSeule;
+                      }
+
+                      return rawDate;
+                    })()} 
                     readOnly={modalMode === 'details'} 
                     id="edit_date_naiss"
                     style={{ background: modalMode === 'details' ? '#f1f3f4' : '#fff' }}
                   />
                 </div>
 
+
+
+
                 <div className="modal-field">
                   <label>Lieu de Naissance</label>
                   <input 
                     type="text" 
-                    defaultValue={selectedApprenant.lieu_naiss || ''} 
+                    defaultValue={selectedApprenant.lieu_naiss || selectedApprenant.lieu_naissance || ''} 
                     readOnly={modalMode === 'details'} 
                     id="edit_lieu_naiss"
                     style={{ background: modalMode === 'details' ? '#f1f3f4' : '#fff' }}
@@ -7332,13 +8523,36 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
 
                 <div className="modal-field">
                   <label>Type d'Examen</label>
-                  <input 
-                    type="text" 
-                    defaultValue={selectedApprenant.examen_id || ''} 
-                    readOnly={modalMode === 'details'} 
-                    id="edit_examen_id"
-                    style={{ background: modalMode === 'details' ? '#f1f3f4' : '#fff' }}
-                  />
+                  {modalMode === 'details' ? (
+                    <input 
+                      type="text" 
+                      value={
+                        selectedApprenant.nom_exam 
+                        || selectedApprenant.nom_examen 
+                        || selectedApprenant.examen 
+                        || (listeExamens || []).find(ex => (ex.id_examen || ex.id)?.toString() === selectedApprenant.examen_id?.toString())?.nom_exam 
+                        || (listeExamens || []).find(ex => (ex.id_examen || ex.id)?.toString() === selectedApprenant.examen_id?.toString())?.nom_examen 
+                        || selectedApprenant.examen_id 
+                        || ''
+                      } 
+                      readOnly 
+                      style={{ background: '#f1f3f4', fontWeight: '600' }} 
+                    />
+                  ) : (
+                    <select 
+                      id="edit_examen_id" 
+                      defaultValue={selectedApprenant.examen_id || ''} 
+                      className="filter-select" 
+                      style={{ width: '100%', height: '36px' }}
+                    >
+                      <option value="">-- Choisir un Examen --</option>
+                      {(listeExamens || []).map((ex, i) => (
+                        <option key={i} value={ex.id_examen || ex.id}>
+                          {ex.nom_exam || ex.nom_examen}
+                        </option>
+                      ))}
+                    </select>
+                  )}
                 </div>
 
                 <div className="modal-field">
@@ -7354,43 +8568,87 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
 
                 <div className="modal-field">
                   <label>Mention obtenue</label>
-                  {modalMode === 'details' ? (
-                    <input type="text" value={selectedApprenant.mention || 'Passable'} readOnly style={{ background: '#f1f3f4' }} />
-                  ) : (
-                    <select id="edit_mention" defaultValue={selectedApprenant.mention || 'Passable'} className="filter-select" style={{ width: '100%', height: '36px' }}>
-                      <option value="Très Bien">Très Bien</option>
-                      <option value="Bien">Bien</option>
-                      <option value="Assez Bien">Assez Bien</option>
-                      <option value="Passable">Passable</option>
-                    </select>
-                  )}
+                  <input 
+                    type="text" 
+                    value={selectedApprenant.mention || '— (En attente des notes)'} 
+                    readOnly 
+                    style={{ background: '#f1f3f4', fontWeight: selectedApprenant.mention ? 'bold' : 'normal', color: selectedApprenant.mention ? '#002f6c' : '#777' }} 
+                  />
                 </div>
 
                 <div className="modal-field" style={{ gridColumn: 'span 2' }}>
-                  <label>Établissement d'Origine</label>
-                  {modalMode === 'details' ? (
-                    <input type="text" value={listeEtablissements.find(e => (e.id_etablissement || e.id)?.toString() === selectedApprenant.etablissement_id?.toString())?.nom_etablissement || ''} readOnly style={{ background: '#f1f3f4' }} />
-                  ) : (
-                    <select 
-                      id="edit_etablissement_id" 
-                      value={modalEtabId} 
-                      onChange={(e) => {
-                        setModalEtabId(e.target.value);
-                        setModalSecteurId(''); 
-                        setModalFiliereId('');
-                        setModalMetierId('');
-                      }}
-                      className="filter-select" style={{ width: '100%', height: '36px' }}
-                    >
-                      {listeEtablissements.map((e, i) => <option key={i} value={e.id_etablissement || e.id}>{e.nom_etablissement || e.nom}</option>)}
-                    </select>
-                  )}
+                  <label>Établissement/Centre d'Examen</label>
+                  {(() => {
+                    const secApp = (listeSecteurs || []).find(
+                      (s) => String(s.id_secteur ?? s.id) === String(selectedApprenant.secteur_id ?? selectedApprenant.id_secteur)
+                    );
+
+                    const idEtabExact = String(
+                      modalEtabId ||
+                      secApp?.etablissement_id ||
+                      secApp?.id_etablissement ||
+                      selectedApprenant.etablissement_id ||
+                      selectedApprenant.id_etablissement ||
+                      ''
+                    );
+
+                    const etabTrouve = (listeEtablissements || []).find(
+                      (e) => String(e.id_etablissement ?? e.id ?? e.id_centre) === idEtabExact
+                    );
+
+                    if (modalMode === 'details') {
+                      const nomEtabAffiche = etabTrouve
+                        ? (etabTrouve.nom_etablissement || etabTrouve.nom)
+                        : (selectedApprenant.nomEtabResolu || 'CENTRE TECHNIQUE REGIONAL');
+
+                      return (
+                        <input 
+                          type="text" 
+                          value={nomEtabAffiche} 
+                          readOnly 
+                          style={{ background: '#f1f3f4', fontWeight: '600' }} 
+                        />
+                      );
+                    }
+
+                    return (
+                      <select 
+                        key={`etab_${selectedApprenant.id_apprenant || selectedApprenant.id}_${idEtabExact}`}
+                        id="edit_etablissement_id" 
+                        defaultValue={idEtabExact} 
+                        onChange={(e) => {
+                          setModalEtabId(e.target.value);
+                          setModalSecteurId(''); 
+                          setModalFiliereId('');
+                          setModalMetierId('');
+                        }}
+                        className="filter-select" 
+                        style={{ width: '100%', height: '36px' }}
+                      >
+                        <option value="">-- Choisir un Établissement --</option>
+                        {(listeEtablissements || []).map((e, i) => (
+                          <option key={i} value={String(e.id_etablissement ?? e.id ?? e.id_centre)}>
+                            {e.nom_etablissement || e.nom}
+                          </option>
+                        ))}
+                      </select>
+                    );
+                  })()}
                 </div>
 
                 <div className="modal-field">
-                  <label>Secteur Technologique</label>
+                  <label>Secteur</label>
                   {modalMode === 'details' ? (
-                    <input type="text" value={listeSecteurs.find(s => (s.id_secteur || s.id)?.toString() === selectedApprenant.secteur_id?.toString())?.nom_secteur || ''} readOnly style={{ background: '#f1f3f4' }} />
+                    <input 
+                      type="text" 
+                      value={
+                        listeSecteurs.find(s => (s.id_secteur || s.id)?.toString() === selectedApprenant.secteur_id?.toString())?.nom_secteur 
+                        || selectedApprenant.secteur 
+                        || ''
+                      } 
+                      readOnly 
+                      style={{ background: '#f1f3f4' }} 
+                    />
                   ) : (
                     <select 
                       id="edit_secteur_id" 
@@ -7410,9 +8668,18 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                 </div>
 
                 <div className="modal-field">
-                  <label>Filière Technique</label>
+                  <label>Filière</label>
                   {modalMode === 'details' ? (
-                    <input type="text" value={listeFilieres.find(f => (f.id_filiere || f.id)?.toString() === selectedApprenant.filiere_id?.toString())?.nom_filiere || ''} readOnly style={{ background: '#f1f3f4' }} />
+                    <input 
+                      type="text" 
+                      value={
+                        listeFilieres.find(f => (f.id_filiere || f.id)?.toString() === selectedApprenant.filiere_id?.toString())?.nom_filiere 
+                        || selectedApprenant.filiere 
+                        || ''
+                      } 
+                      readOnly 
+                      style={{ background: '#f1f3f4' }} 
+                    />
                   ) : (
                     <select 
                       id="edit_filiere_id" 
@@ -7431,9 +8698,18 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                 </div>
 
                 <div className="modal-field" style={{ gridColumn: 'span 2' }}>
-                  <label>Métier Spécifique</label>
+                  <label>Métier </label>
                   {modalMode === 'details' ? (
-                    <input type="text" value={listeMetiers.find(m => (m.id_metier || m.id)?.toString() === selectedApprenant.metier_id?.toString())?.nom_metier || ''} readOnly style={{ background: '#f1f3f4' }} />
+                    <input 
+                      type="text" 
+                      value={
+                        listeMetiers.find(m => (m.id_metier || m.id)?.toString() === selectedApprenant.metier_id?.toString())?.nom_metier 
+                        || selectedApprenant.metier 
+                        || ''
+                      } 
+                      readOnly 
+                      style={{ background: '#f1f3f4' }} 
+                    />
                   ) : (
                     <select 
                       id="edit_metier_id" 
@@ -7448,10 +8724,9 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                   )}
                 </div>
 
-
               </form>
             </div>
-            
+
             <div className="modal-footer" style={{ display: 'flex', justifyContent: 'space-between', padding: '1rem 1.5rem', borderTop: '1px solid #dadce0' }}>
               <button 
                 type="button" 
@@ -7569,7 +8844,7 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
 
       {showSecteurModal && (
         <div className="modal-overlay" onClick={() => { setShowSecteurModal(false); setSelectedSecteur(null); }}>
-          <div className="modal-box" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '500px' }}>
+          <div className="modal-box" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '520px' }}>
             
             <div className="modal-header" style={{ backgroundColor: '#002f6c' }}>
               <h2>{secteurModalMode === 'ajouter' ? '📂 Enregistrer un Nouveau Secteur' : '✏️ Modifier le Secteur'}</h2>
@@ -7586,30 +8861,65 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                     id="sec_nom" 
                     defaultValue={selectedSecteur ? selectedSecteur.nom_secteur : ''} 
                     placeholder="Ex: Génie Civil, Génie Mécanique..."
-                    style={{ width: '100%', height: '36px', padding: '0 8px', borderRadius: '4px', border: '1px solid #ccc' }}
+                    required
+                    style={{ width: '100%', height: '36px', padding: '0 8px', borderRadius: '4px', border: '1px solid #ccc', boxSizing: 'border-box' }}
                   />
                 </div>
 
                 <div className="modal-field" style={{ width: '100%' }}>
-                  <label style={{ fontWeight: '600', marginBottom: '4px', display: 'block' }}>Établissement d'Accueil</label>
-                  <select 
-                    id="sec_etab_id" 
-                    defaultValue={selectedSecteur ? (selectedSecteur.etablissement_id) : ''} 
-                    className="filter-select"
-                    style={{ width: '100%', height: '36px', borderRadius: '4px', border: '1px solid #ccc', padding: '0 6px' }}
-                  >
-                    <option value="">-- Sélectionner un Centre --</option>
-                    {listeEtablissements.map((e, i) => {
-                      const idNum = e.id_etablissement || e.id;
-                      const nomTexte = e.nom_etablissement || e.nom;
-                      
+                  <label style={{ fontWeight: '600', marginBottom: '6px', display: 'block' }}>
+                    Établissement(s) d'Accueil (cochez un ou plusieurs centres)
+                  </label>
+                  <div style={{
+                    border: '1px solid #ccc',
+                    borderRadius: '6px',
+                    padding: '10px',
+                    maxHeight: '160px',
+                    overflowY: 'auto',
+                    backgroundColor: '#f8f9fa',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '8px'
+                  }}>
+                    {(listeEtablissements || []).map((e, i) => {
+                      const idNum = Number(e.id_etablissement ?? e.id ?? e.id_centre ?? e.centre_id);
+                      const nomTexte = e.nom_etablissement || e.nom || e.nom_centre || `Centre ${i + 1}`;
+                      const estCoche = secteurEtabsCoches.includes(idNum);
+
                       return (
-                        <option key={i} value={idNum}>
-                          {nomTexte}
-                        </option>
+                        <label
+                          key={idNum || i}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '10px',
+                            cursor: 'pointer',
+                            fontSize: '0.88rem',
+                            color: '#202124',
+                            padding: '4px 6px',
+                            borderRadius: '4px',
+                            backgroundColor: estCoche ? '#e8f0fe' : '#ffffff',
+                            border: estCoche ? '1px solid #8ab4f8' : '1px solid #e8eaed'
+                          }}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={estCoche}
+                            onChange={(ev) => {
+                              if (ev.target.checked) {
+                                setSecteurEtabsCoches((prev) => [...new Set([...prev, idNum])]);
+                              } else {
+                                setSecteurEtabsCoches((prev) => prev.filter((id) => id !== idNum));
+                              }
+                            }}
+                            style={{ transform: 'scale(1.1)', cursor: 'pointer' }}
+                          />
+                          <span>🏫 {nomTexte}</span>
+                        </label>
                       );
                     })}
-                  </select>
+
+                  </div>
                 </div>
 
                 <div className="modal-field" style={{ width: '100%' }}>
@@ -7618,7 +8928,7 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                     id="sec_desc" 
                     defaultValue={selectedSecteur ? selectedSecteur.description_sec : ''} 
                     placeholder="Saisir les détails optionnels du secteur..."
-                    style={{ width: '100%', height: '80px', padding: '8px', borderRadius: '4px', border: '1px solid #ccc', fontFamily: 'inherit' }}
+                    style={{ width: '100%', height: '75px', padding: '8px', borderRadius: '4px', border: '1px solid #ccc', fontFamily: 'inherit', boxSizing: 'border-box' }}
                   />
                 </div>
 
@@ -7636,6 +8946,7 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
           </div>
         </div>
       )}
+
 
       {showFiliereModal && (
         <div className="modal-overlay" onClick={() => { setShowFiliereModal(false); setSelectedFiliere(null); }}>

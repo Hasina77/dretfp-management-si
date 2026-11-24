@@ -222,8 +222,10 @@ export default function PortailPublic({ listeEtablissements, etablissementsOptio
                 onChange={(e) => setTypeDoc(e.target.value)}
                 style={{ width: '100%', height: '42px', padding: '0 12px', borderRadius: '6px', border: '1px solid #dadce0', backgroundColor: '#fff' }}
               >
+                <option value="">-- Sélectionner le document demandé --</option>
                 <option value="ATTESTATION">ATTESTATION</option>
                 <option value="DIPLOME">DIPLÔME</option>
+                <option value="Relevé de notes">RELEVE DE NOTES</option>
               </select>
             </div>
 
