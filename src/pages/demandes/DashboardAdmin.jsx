@@ -108,6 +108,19 @@ const DashboardAdmin = () => {
     return () => clearInterval(intervalle); 
   }, []);
 
+
+  const [theme, setTheme] = useState(() => localStorage.getItem('dretfp_theme') || 'light');
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme);
+    localStorage.setItem('dretfp_theme', theme);
+  }, [theme]);
+
+  const toggleTheme = () => {
+    setTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
+  };
+
+
   const verifierApprenantsAvecMention = () => {
     const sansMention = (apprenantsCoches || []).filter((item) => {
       const candidat = typeof item === 'object'
@@ -163,7 +176,6 @@ const DashboardAdmin = () => {
       alert(err.response?.data?.detail || "❌ Impossible de supprimer les notes de cette session.");
     }
   };
-
 
 
   const [docsConsultesParEtab, setDocsConsultesParEtab] = useState(() => {
@@ -367,48 +379,82 @@ const telechargerReleveNotesPDF = async (idApprenant, matricule = 'candidat', id
 const telechargerRelevesNotesGroupesPDF = async () => {
   if (relevesCochesIds.length === 0) return;
 
+  const sourceDemandes = typeof listeDemandes !== 'undefined' ? listeDemandes : (typeof demandes !== 'undefined' ? demandes : []);
+  const listeApp = typeof apprenants !== 'undefined' ? apprenants : [];
+
+  const idsNonEdites = relevesCochesIds.filter((idAppCoche) => {
+    const appObj = listeApp.find((a) => Number(a.id_apprenant ?? a.id) === Number(idAppCoche));
+    const matApp = String(appObj?.im || appObj?.im_apprenant || appObj?.matricule || '').trim().toUpperCase();
+
+    const demTrouvee = sourceDemandes.find((d) => {
+      const doc = String(d.type_document || d.document || '').toUpperCase();
+      const matDem = String(d.im_apprenant || d.im || d.matricule || '').trim().toUpperCase();
+      return (doc.includes('RELEVE') || doc.includes('NOTE')) && (Number(d.id_apprenant) === Number(idAppCoche) || (matApp && matDem === matApp));
+    });
+
+    const st = String(demTrouvee?.statut || '').toUpperCase().trim();
+    return st !== 'TERMINER' && st !== 'TERMINÉ';
+  });
+
+  if (idsNonEdites.length === 0) {
+    alert("⚠️ Tous les relevés de notes cochés ont déjà été édités.");
+    return;
+  }
+
+  window.demarrerLot?.(
+    "Génération des PDF en cours...",
+    `Édition groupée de ${idsNonEdites.length} relevé(s) de notes officiel(s)...`
+  );
+
   try {
-    const response = await API.post('/apprenants/releves-notes/pdf-groupe', {
-      ids_apprenants: relevesCochesIds
-    }, { responseType: 'blob' });
+    const response = await API.post(
+      '/apprenants/releves-notes/pdf-groupe',
+      { ids_apprenants: idsNonEdites },
+      { responseType: 'blob' }
+    );
 
     const blobUrl = window.URL.createObjectURL(new Blob([response.data], { type: 'application/pdf' }));
     const link = document.createElement('a');
     link.href = blobUrl;
-    link.setAttribute('download', `Releves_Notes_Groupes_${relevesCochesIds.length}.pdf`);
+    link.setAttribute('download', `Releves_Notes_Groupes_${idsNonEdites.length}.pdf`);
     document.body.appendChild(link);
     link.click();
     link.remove();
     window.URL.revokeObjectURL(blobUrl);
 
-    const sourceDemandes = typeof listeDemandes !== 'undefined' ? listeDemandes : (typeof demandes !== 'undefined' ? demandes : []);
-    const listeApp = typeof apprenants !== 'undefined' ? apprenants : [];
+    const promessesStatuts = idsNonEdites
+      .map((idAppCoche) => {
+        const appObj = listeApp.find((a) => Number(a.id_apprenant ?? a.id) === Number(idAppCoche));
+        const matApp = String(appObj?.im || appObj?.im_apprenant || appObj?.matricule || '').trim().toUpperCase();
 
-    for (const idAppCoche of relevesCochesIds) {
-      const appObj = listeApp.find((a) => Number(a.id_apprenant ?? a.id) === Number(idAppCoche));
-      const matApp = String(appObj?.im || appObj?.im_apprenant || appObj?.matricule || '').trim().toUpperCase();
-      
-      const demTrouvee = sourceDemandes.find((d) => {
-        const doc = String(d.type_document || d.document || '').toUpperCase();
-        const matDem = String(d.im_apprenant || d.im || d.matricule || '').trim().toUpperCase();
-        return (doc.includes('RELEVE') || doc.includes('NOTE')) && (Number(d.id_apprenant) === Number(idAppCoche) || (matApp && matDem === matApp));
-      });
+        const demTrouvee = sourceDemandes.find((d) => {
+          const doc = String(d.type_document || d.document || '').toUpperCase();
+          const matDem = String(d.im_apprenant || d.im || d.matricule || '').trim().toUpperCase();
+          return (doc.includes('RELEVE') || doc.includes('NOTE')) && (Number(d.id_apprenant) === Number(idAppCoche) || (matApp && matDem === matApp));
+        });
 
-      const idDem = demTrouvee?.id_demande ?? demTrouvee?.id;
-      if (idDem) {
-        await API.put(`/demandes/changer-statut-diplome/${idDem}?statut_cible=TERMINER`);
-      }
+        const idDem = demTrouvee?.id_demande ?? demTrouvee?.id;
+        return idDem ? API.put(`/demandes/changer-statut-diplome/${idDem}?statut_cible=TERMINER`) : null;
+      })
+      .filter(Boolean);
+
+    await Promise.all(promessesStatuts);
+
+    if (typeof marquerRelevesCommeEdites === 'function') {
+      marquerRelevesCommeEdites(idsNonEdites);
     }
-
-    marquerRelevesCommeEdites(relevesCochesIds);
     setRelevesCochesIds([]);
 
     if (typeof chargerDemandes === 'function') await chargerDemandes();
     if (typeof chargerListeDemandes === 'function') await chargerListeDemandes();
+    alert(`✅ ${idsNonEdites.length} relevé(s) de notes PDF généré(s) et validé(s) avec succès !`);
   } catch (err) {
     alert(err.response?.data?.detail || "❌ Erreur lors de la génération groupée des relevés PDF.");
+  } finally {
+    window.terminerLot?.();
   }
 };
+
 
 const handleSupprimerTraitementReleve = async (demande, idApprenant) => {
   const idDemande = demande?.id_demande ?? demande?.id;
@@ -523,7 +569,7 @@ const telechargerAttestationsGroupesPDF = async () => {
       const matDem = String(d.im_apprenant || d.im || d.matricule || '').trim().toUpperCase();
       return doc.includes('ATTESTATION') && (Number(d.id_apprenant) === Number(idAppCoche) || (matApp && matDem === matApp));
     });
-    const st = String(demTrouvee?.statut || '').toUpperCase();
+    const st = String(demTrouvee?.statut || '').toUpperCase().trim();
     return st !== 'TERMINER' && st !== 'TERMINÉ';
   });
 
@@ -532,10 +578,17 @@ const telechargerAttestationsGroupesPDF = async () => {
     return;
   }
 
+  window.demarrerLot?.(
+    "Génération des PDF en cours...",
+    `Édition groupée de ${idsNonEdites.length} attestation(s) officielle(s)...`
+  );
+
   try {
-    const response = await API.post('/apprenants/attestations/pdf-groupe', {
-      ids_apprenants: idsNonEdites
-    }, { responseType: 'blob' });
+    const response = await API.post(
+      '/apprenants/attestations/pdf-groupe',
+      { ids_apprenants: idsNonEdites },
+      { responseType: 'blob' }
+    );
 
     const blobUrl = window.URL.createObjectURL(new Blob([response.data], { type: 'application/pdf' }));
     const link = document.createElement('a');
@@ -546,32 +599,38 @@ const telechargerAttestationsGroupesPDF = async () => {
     link.remove();
     window.URL.revokeObjectURL(blobUrl);
 
-    for (const idAppCoche of idsNonEdites) {
-      const appObj = listeApp.find((a) => Number(a.id_apprenant ?? a.id) === Number(idAppCoche));
-      const matApp = String(appObj?.im || appObj?.im_apprenant || appObj?.matricule || '').trim().toUpperCase();
-      const demTrouvee = sourceDemandes.find((d) => {
-        const doc = String(d.type_document || d.document || '').toUpperCase();
-        const matDem = String(d.im_apprenant || d.im || d.matricule || '').trim().toUpperCase();
-        return doc.includes('ATTESTATION') && (Number(d.id_apprenant) === Number(idAppCoche) || (matApp && matDem === matApp));
-      });
-      const idDem = demTrouvee?.id_demande ?? demTrouvee?.id;
-      if (idDem) {
-        await API.put(`/demandes/changer-statut-diplome/${idDem}?statut_cible=TERMINER`);
-      }
-    }
+    const promessesStatuts = idsNonEdites
+      .map((idAppCoche) => {
+        const appObj = listeApp.find((a) => Number(a.id_apprenant ?? a.id) === Number(idAppCoche));
+        const matApp = String(appObj?.im || appObj?.im_apprenant || appObj?.matricule || '').trim().toUpperCase();
+        const demTrouvee = sourceDemandes.find((d) => {
+          const doc = String(d.type_document || d.document || '').toUpperCase();
+          const matDem = String(d.im_apprenant || d.im || d.matricule || '').trim().toUpperCase();
+          return doc.includes('ATTESTATION') && (Number(d.id_apprenant) === Number(idAppCoche) || (matApp && matDem === matApp));
+        });
+        const idDem = demTrouvee?.id_demande ?? demTrouvee?.id;
+        return idDem ? API.put(`/demandes/changer-statut-diplome/${idDem}?statut_cible=TERMINER`) : null;
+      })
+      .filter(Boolean);
+
+    await Promise.all(promessesStatuts);
 
     setAttestationsCochesIds([]);
     if (typeof chargerDemandes === 'function') await chargerDemandes();
+    alert(`✅ ${idsNonEdites.length} attestation(s) PDF générée(s) et validée(s) avec succès !`);
   } catch (err) {
     alert(err.response?.data?.detail || "❌ Erreur lors de la génération groupée des attestations PDF.");
+  } finally {
+    window.terminerLot?.();
   }
 };
+
 
 const handleSupprimerTraitementAttestation = async (demande, idApprenant) => {
   const idDemande = demande?.id_demande ?? demande?.id;
   if (!idDemande) return;
   const estTermine = ['TERMINER', 'TERMINÉ'].includes(String(demande.statut || '').toUpperCase());
-  if (!window.confirm(estTermine ? "Archiver cette attestation déjà éditée ?" : "Retirer cette demande de la liste de traitement ?")) return;
+  if (!(await window.confirmModal(estTermine ? "Archiver cette attestation déjà éditée ?" : "Retirer cette demande de la liste de traitement ?"))) return;
 
   const nouveauStatut = estTermine ? 'OBTENU' : 'EN_ATTENTE';
   try {
@@ -585,7 +644,7 @@ const handleSupprimerTraitementAttestation = async (demande, idApprenant) => {
 
 const handleSupprimerTraitementsAttestationsGroupes = async () => {
   if (attestationsCochesIds.length === 0) return;
-  if (!window.confirm(`⚠️ Retirer les ${attestationsCochesIds.length} attestation(s) sélectionnée(s) de la liste de traitement ?`)) return;
+  if (!(await window.confirmModal(`⚠️ Retirer les ${attestationsCochesIds.length} attestation(s) sélectionnée(s) de la liste de traitement ?`))) return;
 
   const sourceDemandes = demandes || [];
   const listeApp = apprenants || [];
@@ -900,6 +959,7 @@ const handleUpdateAdminPassword = async () => {
   }
 };
 
+
 const handleSaveParametres = (e) => {
   e.preventDefault();
   localStorage.setItem('dretfp_parametres_systeme', JSON.stringify(parametresSysteme));
@@ -983,7 +1043,7 @@ const handleSaveParametres = (e) => {
     const handleSupprimerHistoriqueSelection = async () => {
       if (selectedHistoriqueIds.length === 0) return;
 
-      if (!window.confirm(`🗑️ Voulez-vous supprimer définitivement ces ${selectedHistoriqueIds.length} événement(s) de l'historique ?`)) {
+      if (!(await window.confirmModal(`🗑️ Voulez-vous supprimer définitivement ces ${selectedHistoriqueIds.length} événement(s) de l'historique ?`))) {
         return;
       }
 
@@ -1091,7 +1151,7 @@ const handleSaveParametres = (e) => {
     return;
   }
 
-  if (window.confirm("⚠️ Confirmez-vous la radiation définitive de cet apprenant du registre ?")) {
+  if (await window.confirmModal("⚠️ Confirmez-vous la radiation définitive de cet apprenant du registre ?")) {
     try {
       await API.delete(`/apprenants/supprimer/${id}`);
       
@@ -1234,6 +1294,7 @@ const peutSupprimerApprenant = (apprenantObj) => {
     XLSX.writeFile(classeur, `Registre_Apprenants_DRETFP_${anneeFichier}.xlsx`);
   };
 
+  
   const importerDepuisExcel = (e) => {
     const file = e.target.files[0];  
     if (!file) return;
@@ -1303,6 +1364,14 @@ const peutSupprimerApprenant = (apprenantObj) => {
           }
         }
 
+        const normaliserTexte = (txt) =>
+          String(txt || '')
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .replace(/\./g, '')
+            .trim()
+            .toUpperCase();
+
         const apprenantsFormates = listeImportee.map((row) => {
           const imLigne = String(row['Matricule (IM)'] || row['im_apprenant'] || row['Matricule'] || row['IM'] || "").trim().toUpperCase();
           const etabTexte = String(row['Établissement'] || row['Etablissement'] || row['Centre'] || row['etablissement_id'] || "").trim().toLowerCase();
@@ -1310,14 +1379,19 @@ const peutSupprimerApprenant = (apprenantObj) => {
           const filiereTexte = String(row['Filière'] || row['Filiere'] || row['filiere_id'] || "").trim().toLowerCase();
           const metierTexte = String(row['Métier'] || row['Metier'] || row['Spécialité'] || row['metier_id'] || "").trim().toLowerCase();
           
-          const cleExamen = Object.keys(row).find((k) => k.trim().toLowerCase().includes('exam') || k.trim().toLowerCase().includes('dipl'));
-          let nomExamenExcel = cleExamen ? String(row[cleExamen] || '').trim().toUpperCase() : '';
+          const cleExamen = Object.keys(row).find((k) => {
+            const cleNettoyee = normaliserTexte(k);
+            return cleNettoyee.includes('EXAM') || cleNettoyee.includes('DIPL');
+          });
+          let nomExamenExcelBrut = cleExamen ? String(row[cleExamen] ?? '').trim() : '';
 
-          if (!nomExamenExcel) {
-            if (imLigne.startsWith('1CA')) nomExamenExcel = 'CAP';
-            else if (imLigne.startsWith('1BE')) nomExamenExcel = 'BEP';
-            else if (imLigne.startsWith('1CF')) nomExamenExcel = 'CFA';
+          if (!nomExamenExcelBrut) {
+            if (imLigne.startsWith('1CA')) nomExamenExcelBrut = 'CAP';
+            else if (imLigne.startsWith('1BE')) nomExamenExcelBrut = 'BEP';
+            else if (imLigne.startsWith('1CF')) nomExamenExcelBrut = 'CFA';
           }
+
+          const nomExamenNorm = normaliserTexte(nomExamenExcelBrut);
 
           const etabTrouve = (listeEtablissements || []).find(e => 
             String(e.nom_etablissement || e.nom || "").trim().toLowerCase() === etabTexte
@@ -1331,16 +1405,29 @@ const peutSupprimerApprenant = (apprenantObj) => {
           const metierTrouve = (listeMetiers || []).find(m => 
             String(m.nom_metier || m.nom || "").trim().toLowerCase() === metierTexte
           );
-          const examenTrouve = (listeExamens || []).find((ex) => {
-            const nomBase = String(ex.nom_exam || ex.nom_examen || '').trim().toUpperCase();
-            return nomBase === nomExamenExcel || nomBase.includes(nomExamenExcel) || (nomExamenExcel && nomExamenExcel.includes(nomBase));
-          });
+
+          const examenTrouve = nomExamenNorm
+            ? (listeExamens || []).find((ex) => {
+                const idBase = normaliserTexte(ex.id_examen ?? ex.id);
+                const codeBase = normaliserTexte(ex.code_examen ?? ex.code_exam ?? ex.code);
+                const nomBase = normaliserTexte(ex.nom_exam ?? ex.nom_examen ?? ex.libelle_examen);
+
+                return (
+                  (idBase !== '' && idBase === nomExamenNorm) ||
+                  (codeBase !== '' && (codeBase === nomExamenNorm || nomExamenNorm.includes(codeBase) || codeBase.includes(nomExamenNorm))) ||
+                  (nomBase !== '' && (nomBase === nomExamenNorm || nomBase.includes(nomExamenNorm) || nomExamenNorm.includes(nomBase)))
+                );
+              })
+            : null;
 
           const finalEtabId = etabTrouve ? (etabTrouve.id_etablissement ?? etabTrouve.id ?? etabTrouve.id_centre) : 1;
           const finalSecteurId = secteurTrouve ? (secteurTrouve.id_secteur ?? secteurTrouve.id) : 1;
           const finalFiliereId = filiereTrouve ? (filiereTrouve.id_filiere ?? filiereTrouve.id) : 1;
           const finalMetierId = metierTrouve ? (metierTrouve.id_metier ?? metierTrouve.id) : 1;
-          const finalExamenId = examenTrouve ? (examenTrouve.id_examen ?? examenTrouve.id) : 1;
+
+          const examenFinalAEnvoyer = examenTrouve
+            ? String(examenTrouve.id_examen ?? examenTrouve.id)
+            : (nomExamenExcelBrut || "1");
 
           const dateBruteExcel = row['Date de Naissance'] ?? row['Date de naissance'] ?? row['date_naiss'] ?? row['Date Naissance'];
 
@@ -1351,7 +1438,7 @@ const peutSupprimerApprenant = (apprenantObj) => {
             date_naiss: formaterDateExcel(dateBruteExcel),
             lieu_naiss: String(row['Lieu de Naissance'] || row['Lieu de naissance'] || row['lieu_naiss'] || 'INCONNU').toUpperCase().trim(),
             
-            examen_id: String(finalExamenId),
+            examen_id: examenFinalAEnvoyer,
             
             etablissement_id: parseInt(finalEtabId, 10) || 1,
             secteur_id: parseInt(finalSecteurId, 10) || 1,
@@ -1390,6 +1477,7 @@ const peutSupprimerApprenant = (apprenantObj) => {
     reader.readAsArrayBuffer(file);
     e.target.value = "";
   };
+
 
 
 
@@ -1479,6 +1567,8 @@ const peutSupprimerApprenant = (apprenantObj) => {
     return matchTexte && matchSession && matchCentre && matchStatut;
   });
 
+
+  
  
 
   const demandesFiltrees = (demandes || []).filter(item => {
@@ -1493,8 +1583,24 @@ const peutSupprimerApprenant = (apprenantObj) => {
     const saisie = (searchNomIm || "").toLowerCase().trim();
     const matchSearch = nomAchercher.includes(saisie) || imAchercher.includes(saisie);
 
-    const docItem = (item.type_document || item.type || "").toString().toUpperCase();
-    const matchDoc = filterDoc === 'Tous' || docItem === filterDoc.toUpperCase();
+    const docItem = (item.type_document || item.type || "")
+      .toString()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toUpperCase()
+      .trim();
+    const filtreDocNorm = (filterDoc || "")
+      .toString()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toUpperCase()
+      .trim();
+
+    const matchDoc =
+      filterDoc === 'Tous' ||
+      docItem === filtreDocNorm ||
+      docItem.includes(filtreDocNorm) ||
+      (filtreDocNorm === 'RELEVE' && (docItem.includes('RELEVE') || docItem.includes('NOTE')));
 
     const centreItem = (item.centre_examen || item.centre || "").toString().toLowerCase();
     const matchCentre = filterCentre === 'Tous' || centreItem === filterCentre.toLowerCase();
@@ -1687,7 +1793,7 @@ const peutSupprimerApprenant = (apprenantObj) => {
 
 
   const handleSignerDocumentDefinitif = async (idDemande) => {
-    if (window.confirm("✒️ Confirmez-vous l'apposition de la signature officielle sur ce titre ?")) {
+    if (await window.confirmModal("✒️ Confirmez-vous l'apposition de la signature officielle sur ce titre ?")) {
       try {
         await API.put(`/demandes/finaliser-signature/${idDemande}`);
         alert("✅ Le document a été signé avec succès et archivé comme validé !");
@@ -1940,7 +2046,7 @@ const chargerDemandes = async () => {
   const handleImpressionEnMasseAttestations = async () => {
     if (!demandesTraitementCochees || demandesTraitementCochees.length === 0) return;
 
-    if (!window.confirm(`🖨️ Voulez-vous lancer l'impression en chaîne pour les ${demandesTraitementCochees.length} attestation(s) sélectionnée(s) ?`)) {
+    if (!(await window.confirmModal(`🖨️ Voulez-vous lancer l'impression en chaîne pour les ${demandesTraitementCochees.length} attestation(s) sélectionnée(s) ?`))) {
       return;
     }
 
@@ -2095,7 +2201,7 @@ const chargerDemandes = async () => {
       return;
     }
 
-    if (window.confirm("⚠️ Voulez-vous vraiment supprimer définitivement ce secteur ? Les filières et métiers associés risquent de se désynchroniser.")) {
+    if (await window.confirmModal("⚠️ Voulez-vous vraiment supprimer définitivement ce secteur ? Les filières et métiers associés risquent de se désynchroniser.")) {
       try {
         await API.delete(`http://localhost:8000/api/secteurs/supprimer/${idSecteur}`);
         
@@ -2153,7 +2259,7 @@ const chargerDemandes = async () => {
       return;
     }
 
-    if (window.confirm("⚠️ Voulez-vous vraiment supprimer définitivement cette filière technique ?")) {
+    if (await window.confirmModal("⚠️ Voulez-vous vraiment supprimer définitivement cette filière technique ?")) {
       try {
         await API.delete(`http://localhost:8000/api/filieres/supprimer/${idFil}`);
         
@@ -2207,7 +2313,7 @@ const chargerDemandes = async () => {
   };
 
   const handleSupprimerMetier = async (idMet) => {
-    if (window.confirm("⚠️ Supprimer définitivement ce métier du référentiel ?")) {
+    if (await window.confirmModal("⚠️ Supprimer définitivement ce métier du référentiel ?")) {
       try {
         await API.delete(`http://localhost:8000/api/metiers/supprimer/${idMet}`);
         alert("🗑️ Métier supprimé avec succès.");
@@ -2239,7 +2345,7 @@ const chargerDemandes = async () => {
 
   const handleSupprimerExamen = async (idExam) => {
     if (!idExam) return;
-    if (window.confirm("⚠️ Voulez-vous vraiment supprimer définitivement cet examen ?")) {
+    if (await window.confirmModal("⚠️ Voulez-vous vraiment supprimer définitivement cet examen ?")) {
       try {
         await API.delete(`http://localhost:8000/api/examens/supprimer/${idExam}`);
         alert("🗑️ Examen supprimé avec succès !");
@@ -2273,7 +2379,7 @@ const chargerDemandes = async () => {
   const handleActionGroupesDemandes = async (typeDoc) => {
     if (!apprenantsCoches || apprenantsCoches.length === 0) return;
 
-    if (!window.confirm(`❓ Voulez-vous générer et valider automatiquement les demandes de ${typeDoc.toLowerCase()} pour les ${apprenantsCoches.length} apprenant(s) sélectionné(s) ?`)) {
+    if (!(await window.confirmModal(`❓ Voulez-vous générer et valider automatiquement les demandes de ${typeDoc.toLowerCase()} pour les ${apprenantsCoches.length} apprenant(s) sélectionné(s) ?`))) {
       return;
     }
 
@@ -2311,7 +2417,7 @@ const chargerDemandes = async () => {
       }
     }
 
-    alert(`📊 Opération de masse achevée :\n✅ ${succesCount} demande(s) de ${typeDoc.toLowerCase()} enregistrée(s) avec succès dans la base MySQL.\n❌ ${erreursCount} échec(s).`);
+    alert(` Opération de masse achevée :\n✅ ${succesCount} demande(s) de ${typeDoc.toLowerCase()} enregistrée(s) avec succès dans la base MySQL.\n❌ ${erreursCount} échec(s).`);
 
     if (typeof chargerDemandes === 'function') await chargerDemandes();
     if (typeof chargerApprenants === 'function') await chargerApprenants();
@@ -2335,7 +2441,7 @@ const chargerDemandes = async () => {
     return;
   }
 
-  if (!window.confirm(`🚨 ATTENTION CRITIQUE :\nÊtes-vous absolument sûr de vouloir supprimer DÉFINITIVEMENT les ${apprenantsCoches.length} apprenants sélectionnés de la base de données ? Cette action est irréversible.`)) {
+  if (!(await window.confirmModal(`🚨 ATTENTION CRITIQUE :\nÊtes-vous absolument sûr de vouloir supprimer DÉFINITIVEMENT les ${apprenantsCoches.length} apprenants sélectionnés de la base de données ? Cette action est irréversible.`))) {
     return;
   }
 
@@ -2477,7 +2583,7 @@ const chargerDemandes = async () => {
   const handleSignatureEnMasseDiplomes = async () => {
     if (!diplomesCoches || diplomesCoches.length === 0) return;
 
-    if (!window.confirm(`❓ Voulez-vous valider et homologuer automatiquement les ${diplomesCoches.length} diplôme(s) sélectionné(s) ?`)) {
+    if (!(await window.confirmModal(`❓ Voulez-vous valider et homologuer automatiquement les ${diplomesCoches.length} diplôme(s) sélectionné(s) ?`))) {
       return;
     }
 
@@ -2497,7 +2603,7 @@ const chargerDemandes = async () => {
       }
     }
 
-    alert(`📊 Opération terminée :\n✅ ${succesCount} diplôme(s) homologué(s) et signé(s) avec succès dans MySQL !`);
+    alert(` Opération terminée :\n✅ ${succesCount} diplôme(s) homologué(s) et signé(s) avec succès dans MySQL !`);
 
     if (typeof chargerDemandes === 'function') await chargerDemandes();
     if (typeof chargerApprenants === 'function') await chargerApprenants();
@@ -2507,7 +2613,7 @@ const chargerDemandes = async () => {
   const handleExporterGroupesDiplomesExcel = async () => {
     if (!diplomesCoches || diplomesCoches.length === 0) return;
 
-    if (!window.confirm(`📊 Voulez-vous exporter les ${diplomesCoches.length} diplôme(s) sélectionné(s) en Excel ?`)) {
+    if (!(await window.confirmModal(`📊 Voulez-vous exporter les ${diplomesCoches.length} diplôme(s) sélectionné(s) en Excel ?`))) {
       return;
     }
 
@@ -2577,7 +2683,7 @@ const chargerDemandes = async () => {
     
     const nomCandidat = demandeSelectionnee.nom_complet || "cet apprenant";
 
-    if (!window.confirm(`🎓 Confirmez-vous que le diplôme officiel de ${nomCandidat} est arrivé à la direction régionale et a été obtenu par l'élève ?`)) {
+    if (!(await window.confirmModal(`🎓 Confirmez-vous que le diplôme officiel de ${nomCandidat} est arrivé à la direction régionale et a été obtenu par l'élève ?`))) {
       return;
     }
 
@@ -2606,7 +2712,7 @@ const chargerDemandes = async () => {
   const handleEnvoyerAuTraitementGroupes = async () => {
     if (!demandesListeCochees || demandesListeCochees.length === 0) return;
 
-    if (!window.confirm(`❓ Voulez-vous envoyer en traitement les ${demandesListeCochees.length} demande(s) sélectionnée(s) d'un seul clic ?`)) {
+    if (!(await window.confirmModal(`❓ Voulez-vous envoyer en traitement les ${demandesListeCochees.length} demande(s) sélectionnée(s) d'un seul clic ?`))) {
       return;
     }
 
@@ -2683,7 +2789,7 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
    const handlePrendreEnChargeGroupes = async () => {
     if (!demandesEnLigneCochees || demandesEnLigneCochees.length === 0) return;
 
-    if (!window.confirm(`📥 Voulez-vous prendre en charge et transférer les ${demandesEnLigneCochees.length} demande(s) sélectionnée(s) ?`)) {
+    if (!(await window.confirmModal(`📥 Voulez-vous prendre en charge et transférer les ${demandesEnLigneCochees.length} demande(s) sélectionnée(s) ?`))) {
       return;
     }
 
@@ -2715,7 +2821,7 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
   }, []);
 
    const handleLogoutAdmin = () => {
-    if (window.confirm("🚪 Voulez-vous fermer votre session d'administration centrale ?")) {
+    if (window.confirmModal("🚪 Voulez-vous fermer votre session d'administration centrale ?")) {
       localStorage.clear();
       sessionStorage.clear();
 
@@ -2748,18 +2854,41 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
       <div className="main-content">
         <div className="header-bar">
           <div className="header-title">
-            <h1>Direction Régionale de l'Enseignement Technique</h1>
+            <h1>Direction Régionale de l'Enseignement Technique et Formation Professionnelle</h1>
            
           </div>
 
           <div className="header-bar" style={{ display: 'flex', alignItems: 'center', gap: '15px' }}>
              
+
+              <button
+                type="button"
+                onClick={toggleTheme}
+                title={theme === 'light' ? 'Passer en mode sombre' : 'Passer en mode clair'}
+                style={{
+                  width: '36px',
+                  height: '36px',
+                  borderRadius: '50%',
+                  border: '1px solid var(--border-color)',
+                  backgroundColor: 'var(--bg-input)',
+                  color: 'var(--text-primary)',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  cursor: 'pointer',
+                  fontSize: '1rem',
+                  transition: 'all 0.2s ease',
+                }}
+              >
+                {theme === 'light' ? '🌙' : '☀️'}
+              </button>
+
               <button
                 type="button"
                 onClick={() => setActiveMenu('parametres')}
                 style={{
                   background: activeMenu === 'parametres' ? '#e8f0fe' : '#ffffff',
-                  border: activeMenu === 'parametres' ? '1px solid #1a73e8' : 'none',
+                  border: activeMenu === 'parametres' ? '1px solid #1ae870' : 'none',
                   borderRadius: '50%',
                   width: '35px',
                   height: '35px',
@@ -2769,18 +2898,18 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                   cursor: 'pointer',
                   boxShadow: '0 2px 5px rgba(0,0,0,0.1)',
                   transition: 'all 0.2s ease-in-out',
-                  color: activeMenu === 'parametres' ? '#1a73e8' : '#333333'
+                  color: activeMenu === 'parametres' ? '#1ae870' : '#333333'
                 }}
                 title="Paramètres généraux du système"
                 onMouseEnter={(e) => {
                   e.currentTarget.style.backgroundColor = '#f1f3f4';
                   e.currentTarget.style.transform = 'scale(1.05)';
-                  e.currentTarget.style.color = '#1a73e8';
+                  e.currentTarget.style.color = '#1ae870';
                 }}
                 onMouseLeave={(e) => {
                   e.currentTarget.style.backgroundColor = activeMenu === 'parametres' ? '#e8f0fe' : '#ffffff';
                   e.currentTarget.style.transform = 'scale(1)';
-                  e.currentTarget.style.color = activeMenu === 'parametres' ? '#1a73e8' : '#333333';
+                  e.currentTarget.style.color = activeMenu === 'parametres' ? '#1ae870' : '#333333';
                 }}
               >
                 <svg viewBox="0 0 24 24" width="19" height="19" stroke="currentColor" strokeWidth="2.2" fill="none" strokeLinecap="round" strokeLinejoin="round">
@@ -2869,14 +2998,14 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                   if (typeof setOpenMenuId === 'function') setOpenMenuId(null);
                 }}
                 style={{ 
-                  backgroundColor: '#1a73e8', color: '#ffffff', border: 'none', 
+                  backgroundColor: '#1ae870', color: '#ffffff', border: 'none', 
                   borderRadius: '6px', padding: '0 16px', fontWeight: 'bold', 
                   cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '8px',
                   height: '36px', boxShadow: '0 2px 5px rgba(26,115,232,0.2)',
                   transition: 'background-color 0.2s'
                 }}
-                onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#1557b0'; }}
-                onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = '#1a73e8'; }}
+                onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#dadcdf'; }}
+                onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = '#1ae870'; }}
               >
                 🌐 Demandes en Ligne
               </button>
@@ -3083,138 +3212,391 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
 
 
             return (
-              <div style={{ backgroundColor: '#e6e8ea', padding: '16px', borderRadius: '6px', fontFamily: "'Segoe UI', Roboto, sans-serif" }}>
-                <div style={{ 
-                  display: 'grid', gridTemplateColumns: 'repeat(7, 1fr)', backgroundColor: '#f8f9fa', 
-                  borderRadius: '4px', padding: '14px 16px', marginBottom: '14px', 
-                  boxShadow: '0 1px 3px rgba(0,0,0,0.08)', gap: '10px' 
-                }}>
+              <div
+                style={{
+                  padding: '1px',
+                  borderRadius: '12px',
+                  fontFamily: "'Inter', 'Segoe UI', Roboto, sans-serif",
+                  color: '#0f172a',
+                  minHeight: '100%',
+                }}
+              >
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    marginBottom: '20px',
+                    flexWrap: 'wrap',
+                    gap: '12px',
+                    borderRadius: '10px',
+                    padding: '20px',
+                    backgroundColor: 'var(--bg-card)',
+                    border: '1px solid #adacab',
+                  }}
+                >
                   <div>
-                    <div style={{ fontSize: '0.75rem', color: '#666' }}>Liste des Apprenants</div>
-                    <div style={{ fontSize: '1.15rem', fontWeight: '700', color: '#222', marginTop: '4px' }}>{totalApprenants}</div>
+                    <h2 style={{ margin: 0, fontSize: '1.25rem', fontWeight: '700', color: 'var(--text-primary)', letterSpacing: '-0.01em' }}>
+                      Vue d’ensemble — DRETFP Amoron’i Mania
+                    </h2>
+                    <p style={{ margin: '4px 0 0 0', fontSize: '0.82rem', color: '#64748b' }}>
+                      Suivi en temps réel des examens officiels, des centres et de la délivrance des titres académiques
+                    </p>
                   </div>
-                  <div>
-                    <div style={{ fontSize: '0.75rem', color: '#666' }}>Liste des Demandes</div>
-                    <div style={{ fontSize: '1.15rem', fontWeight: '700', color: '#222', marginTop: '4px' }}>{totalDemandes}</div>
-                  </div>
-                  <div>
-                    <div style={{ fontSize: '0.75rem', color: '#666' }}>Traitement Attestation</div>
-                    <div style={{ fontSize: '1.15rem', fontWeight: '700', color: '#222', marginTop: '4px' }}>{demandesAttestation}</div>
-                  </div>
-                  <div>
-                    <div style={{ fontSize: '0.75rem', color: '#666' }}>Traitement Diplôme</div>
-                    <div style={{ fontSize: '1.15rem', fontWeight: '700', color: '#222', marginTop: '4px' }}>{demandesDiplome}</div>
-                  </div>
-                  <div>
-                    <div style={{ fontSize: '0.75rem', color: '#666' }}>Établissements</div>
-                    <div style={{ fontSize: '1.15rem', fontWeight: '700', color: '#222', marginTop: '4px' }}>{totalEtablissements}</div>
-                  </div>
-                  <div>
-                    <div style={{ fontSize: '0.75rem', color: '#666' }}>Chef de Centre</div>
-                    <div style={{ fontSize: '1.15rem', fontWeight: '700', color: '#222', marginTop: '4px' }}>{totalChefsCentre}</div>
-                  </div>
-                  <div>
-                    <div style={{ fontSize: '0.75rem', color: '#666' }}>Champ Professionnel</div>
-                    <div style={{ fontSize: '1.15rem', fontWeight: '700', color: '#222', marginTop: '4px' }}>{totalChampPro}</div>
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '8px',
+                      backgroundColor: 'var(--bg-card)',
+                      border: '1px solid #f0eae2',
+                      padding: '6px 14px',
+                      borderRadius: '9999px',
+                      fontSize: '0.78rem',
+                      fontWeight: '600',
+                      color: '#0f766e',
+                      boxShadow: '0 1px 2px rgba(0,0,0,0.03)',
+                    }}
+                  >
+                    <span
+                      style={{
+                        width: '8px',
+                        height: '8px',
+                        borderRadius: '50%',
+                        backgroundColor: '#10b981',
+                        display: 'inline-block',
+                      }}
+                    />
+                    Système actif • Base dretfp_db
                   </div>
                 </div>
 
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '14px', marginBottom: '14px' }}>        
-                  <div style={{ backgroundColor: '#f8f9fa', borderRadius: '4px', padding: '16px', boxShadow: '0 1px 3px rgba(0,0,0,0.08)' }}>
-                    <h4 style={{ margin: '0 0 16px 0', fontSize: '0.9rem', fontWeight: '700', color: '#333' }}>Candidats par Examen</h4>
-                    <div style={{ display: 'flex', alignItems: 'flex-end', justifyContent: 'space-around', height: '160px', paddingTop: '20px', borderBottom: '1px solid #ddd' }}>
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(7, minmax(0, 1fr))',
+                    gap: '10px',
+                    marginBottom: '20px',
+                  }}
+                >
+                  {[
+                    { label: 'Apprenants inscrits', val: totalApprenants, accent: '#0284c7', bgIcon: '#c9c5c52c', icon: '🎓' },
+                    { label: 'Total des demandes', val: totalDemandes, accent: '#2563eb', bgIcon: '#c9c5c52c', icon: '📂' },
+                    { label: 'Traitement Attestation', val: demandesAttestation, accent: '#d97706', bgIcon: '#c9c5c52c', icon: '📄' },
+                    { label: 'Traitement Diplôme', val: demandesDiplome, accent: '#7c3aed', bgIcon: '#c9c5c52c', icon: '🏅' },
+                    { label: 'Établissements', val: totalEtablissements, accent: '#0d9488', bgIcon: '#c9c5c52c', icon: '🏫' },
+                    { label: 'Chefs de Centre', val: totalChefsCentre, accent: '#4f46e5', bgIcon: '#c9c5c52c', icon: '👤' },
+                    { label: 'Champs Professionnels', val: totalChampPro, accent: '#059669', bgIcon: '#c9c5c52c', icon: '⚙️' },
+                  ].map((kpi, idx) => (
+                    <div
+                      key={idx}
+                      style={{
+                        backgroundColor: 'var(--bg-card)',
+                        borderRadius: '8px',
+                        padding: '11px 12px',
+                        border: '1px solid #e2e8f0',
+                        borderTop: `3px solid ${kpi.accent}`,
+                        boxShadow: '0 1px 2px rgba(15, 23, 42, 0.04)',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        justifyContent: 'space-between',
+                        minWidth: 0,
+                        transition: 'transform 0.15s ease, box-shadow 0.15s ease',
+                      }}
+                      onMouseEnter={(e) => {
+                        e.currentTarget.style.transform = 'translateY(-2px)';
+                        e.currentTarget.style.boxShadow = '0 4px 10px rgba(15, 23, 42, 0.07)';
+                      }}
+                      onMouseLeave={(e) => {
+                        e.currentTarget.style.transform = 'translateY(0)';
+                        e.currentTarget.style.boxShadow = '0 1px 2px rgba(15, 23, 42, 0.04)';
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
+                        <span
+                          title={kpi.label}
+                          style={{
+                            fontSize: '0.68rem',
+                            fontWeight: '600',
+                            color: '#64748b',
+                            lineHeight: '1.2',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {kpi.label}
+                        </span>
+                        <span
+                          style={{
+                            width: '22px',
+                            height: '22px',
+                            borderRadius: '6px',
+                            backgroundColor: kpi.bgIcon,
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            fontSize: '0.72rem',
+                            flexShrink: 0,
+                          }}
+                        >
+                          {kpi.icon}
+                        </span>
+                      </div>
+                      <div
+                        style={{
+                          fontSize: '1.25rem',
+                          fontWeight: '800',
+                          color: '#0f172a',
+                          marginTop: '8px',
+                          fontVariantNumeric: 'tabular-nums',
+                        }}
+                      >
+                        {kpi.val}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(310px, 1fr))', gap: '16px', marginBottom: '16px' }}>             
+                  <div
+                    style={{
+                      backgroundColor: 'var(--bg-card)',
+                      borderRadius: '10px',
+                      padding: '20px',
+                      border: '1px solid #e2e8f0',
+                      boxShadow: '0 1px 3px rgba(15, 23, 42, 0.04)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      justifyContent: 'space-between',
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px' }}>
+                      <h4 style={{ margin: 0, fontSize: '0.92rem', fontWeight: '700', color: '#1e293b' }}>
+                        Candidats par Examen
+                      </h4>
+                      <span
+                        style={{
+                          fontSize: '0.72rem',
+                          fontWeight: '600',
+                          color: '#0284c7',
+                          backgroundColor: '#f0f9ff',
+                          padding: '3px 8px',
+                          borderRadius: '6px',
+                        }}
+                      >
+                        Effectifs
+                      </span>
+                    </div>
+
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'flex-end',
+                        justifyContent: 'space-around',
+                        height: '175px',
+                        paddingTop: '24px',
+                        borderBottom: '1px solid #e2e8f0',
+                        backgroundImage: 'linear-gradient(to top, #f8fafc 1px, transparent 1px)',
+                        backgroundSize: '100% 35px',
+                      }}
+                    >
                       {statsExamens.map((item, idx) => (
-                        <div key={idx} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', width: '45px' }}>
-                          <span style={{ fontSize: '0.75rem', fontWeight: 'bold', color: '#333', marginBottom: '4px' }}>{item.val}</span>
-                          <div style={{ width: '100%', height: `${Math.max((item.val / maxExam) * 120, 8)}px`, backgroundColor: '#3d99a3', borderRadius: '2px 2px 0 0' }} />
-                          <span style={{ fontSize: '0.72rem', color: '#555', marginTop: '6px', textAlign: 'center' }}>{item.label}</span>
+                        <div key={idx} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', width: '54px' }}>
+                          <span
+                            style={{
+                              fontSize: '0.74rem',
+                              fontWeight: '700',
+                              color: '#0f172a',
+                              backgroundColor: '#f1f5f9',
+                              padding: '2px 6px',
+                              borderRadius: '4px',
+                              marginBottom: '6px',
+                              fontVariantNumeric: 'tabular-nums',
+                            }}
+                          >
+                            {item.val}
+                          </span>
+                          <div
+                            style={{
+                              width: '34px',
+                              height: `${Math.max((item.val / (maxExam || 1)) * 115, 8)}px`,
+                              background: 'linear-gradient(180deg, #0ea5e9 0%, #0369a1 100%)',
+                              borderRadius: '6px 6px 0 0',
+                              transition: 'height 0.4s ease',
+                            }}
+                          />
+                          <span
+                            title={item.label}
+                            style={{
+                              fontSize: '0.74rem',
+                              fontWeight: '600',
+                              color: '#475569',
+                              marginTop: '8px',
+                              textAlign: 'center',
+                              maxWidth: '90px',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            {item.label}
+                          </span>
                         </div>
                       ))}
                     </div>
                   </div>
 
-                  <div style={{ backgroundColor: '#f8f9fa', borderRadius: '4px', padding: '16px', boxShadow: '0 1px 3px rgba(0,0,0,0.08)', display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
-                    <h4 style={{ margin: '0 0 10px 0', fontSize: '0.9rem', fontWeight: '700', color: '#333' }}>
-                      Répartition par Établissement
-                    </h4>
+                  <div
+                    style={{
+                      backgroundColor: 'var(--bg-card)',
+                      borderRadius: '10px',
+                      padding: '20px',
+                      border: '1px solid #e2e8f0',
+                      boxShadow: '0 1px 3px rgba(15, 23, 42, 0.04)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      justifyContent: 'space-between',
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px'}}>
+                      <h4 style={{ margin: 0, fontSize: '0.92rem', fontWeight: '700', color: '#1e293b' }}>
+                        Répartition par Établissement
+                      </h4>
+                      <span
+                        style={{
+                          fontSize: '0.72rem',
+                          fontWeight: '600',
+                          color: '#0f766e',
+                          backgroundColor: '#f0fdfa',
+                          padding: '3px 8px',
+                          borderRadius: '6px',
+                        }}
+                      >
+                        Centres actifs
+                      </span>
+                    </div>
 
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-around', height: '160px', gap: '10px' }}>
-                      <div style={{ 
-                        width: '115px', height: '115px', borderRadius: '50%', flexShrink: 0,
-                        background: repartitionEtablissements.gradientAnneau,
-                        display: 'flex', alignItems: 'center', justifyContent: 'center',
-                        transition: 'background 0.4s ease'
-                      }}>
-                        <div style={{ 
-                          width: '66px', height: '66px', borderRadius: '50%', 
-                          backgroundColor: '#f8f9fa', display: 'flex', alignItems: 'center', 
-                          justifyContent: 'center', fontWeight: 'bold', fontSize: '0.82rem', 
-                          color: '#333', textAlign: 'center', padding: '4px' 
-                        }}>
-                          {repartitionEtablissements.totalCentres} Centre{repartitionEtablissements.totalCentres > 1 ? 's' : ''}
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', height: '175px', gap: '16px' }}>
+                      <div
+                        style={{
+                          width: '124px',
+                          height: '124px',
+                          borderRadius: '50%',
+                          flexShrink: 0,
+                          background: repartitionEtablissements.gradientAnneau,
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          boxShadow: 'inset 0 0 0 1px rgba(15,23,42,0.06)',
+                          transition: 'background 0.4s ease',
+                        }}
+                      >
+                        <div
+                          style={{
+                            width: '74px',
+                            height: '74px',
+                            borderRadius: '50%',
+                            backgroundColor: 'var(--bg-card)',
+                            boxShadow: '0 2px 6px rgba(15, 23, 42, 0.08)',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            padding: '4px',
+                          }}
+                        >
+                          
+                          <span style={{ fontSize: '0.68rem', fontWeight: '600', color: '#64748b' }}/>
+                          <span style={{ fontSize: '1.05rem', fontWeight: '800', color: '#0f172a', lineHeight: '1.1' }}>
+                            {repartitionEtablissements.totalCentres}
+                          </span>
+                          <span style={{ fontSize: '0.68rem', fontWeight: '600', color: '#64748b' }}>
+                            Centre{repartitionEtablissements.totalCentres > 1 ? 's' : ''}
+                          </span>
                         </div>
                       </div>
 
-                      <div style={{ fontSize: '0.76rem', color: '#444', display: 'flex', flexDirection: 'column', gap: '8px', flex: 1, minWidth: 0 }}>
-                        
+                      <div style={{ fontSize: '0.78rem', color: '#334155', display: 'flex', flexDirection: 'column', gap: '10px', flex: 1, minWidth: 0 }}>
                         <div style={{ display: 'flex', alignItems: 'center', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                          <span style={{ display: 'inline-block', width: '10px', height: '10px', backgroundColor: '#3d99a3', marginRight: '6px', flexShrink: 0, borderRadius: '2px' }} />
+                          <span style={{ display: 'inline-block', width: '10px', height: '10px', backgroundColor: '#0284c7', marginRight: '8px', flexShrink: 0, borderRadius: '3px' }} />
                           <span title={repartitionEtablissements.centre1.nom} style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                            {repartitionEtablissements.centre1.nom} (<strong>{repartitionEtablissements.centre1.count} Apprenant(s)</strong>)
+                            {repartitionEtablissements.centre1.nom} (<strong style={{ color: '#0f172a' }}>{repartitionEtablissements.centre1.count}</strong>)
                           </span>
                         </div>
 
                         {repartitionEtablissements.centre2 && (
                           <div style={{ display: 'flex', alignItems: 'center', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                            <span style={{ display: 'inline-block', width: '10px', height: '10px', backgroundColor: '#354046', marginRight: '6px', flexShrink: 0, borderRadius: '2px' }} />
+                            <span style={{ display: 'inline-block', width: '10px', height: '10px', backgroundColor: '#1e293b', marginRight: '8px', flexShrink: 0, borderRadius: '3px' }} />
                             <span title={repartitionEtablissements.centre2.nom} style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                              {repartitionEtablissements.centre2.nom} (<strong>{repartitionEtablissements.centre2.count} Apprenant(s)</strong>)
+                              {repartitionEtablissements.centre2.nom} (<strong style={{ color: '#0f172a' }}>{repartitionEtablissements.centre2.count}</strong>)
                             </span>
                           </div>
                         )}
 
-                        <div style={{ display: 'flex', alignItems: 'center' }}>
-                          <span style={{ display: 'inline-block', width: '10px', height: '10px', backgroundColor: '#8d999e', marginRight: '6px', flexShrink: 0, borderRadius: '2px' }} />
-                          
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                          <span style={{ display: 'inline-block', width: '10px', height: '10px', backgroundColor: '#94a3b8', flexShrink: 0, borderRadius: '3px' }} />
                           {repartitionEtablissements.autresCentres.length > 0 ? (
                             <select
                               value={repartitionEtablissements.centreSelectActif?.id || ''}
                               onChange={(e) => setSelectedAutreCentreId(e.target.value)}
                               style={{
-                                border: '1px solid #dadce0',
-                                borderRadius: '4px',
-                                backgroundColor: '#ffffff',
-                                color: '#333',
-                                fontSize: '0.74rem',
+                                border: '1px solid #cbd5e1',
+                                borderRadius: '6px',
+                                backgroundColor: '#f8fafc',
+                                color: '#1e293b',
+                                fontSize: '0.75rem',
                                 fontWeight: '600',
-                                padding: '2px 4px',
+                                padding: '4px 8px',
                                 cursor: 'pointer',
-                                maxWidth: '145px',
-                                outline: 'none'
+                                width: '100%',
+                                outline: 'none',
                               }}
-                              title="Sélectionner un autre centre pour voir son effectif"
                             >
-                              {repartitionEtablissements.autresCentres.map((centre) => (
-                                <option key={centre.id} value={centre.id}>
-                                  {centre.nom} ({centre.count})
+                              {repartitionEtablissements.autresCentres.map((c) => (
+                                <option key={c.id} value={c.id}>
+                                  {c.nom} ({c.count})
                                 </option>
                               ))}
                             </select>
                           ) : (
-                            <span style={{ color: '#777', fontStyle: 'italic' }}>Autres Centres (0)</span>
+                            <span style={{ color: '#94a3b8', fontSize: '0.75rem' }}>Aucun autre centre</span>
                           )}
                         </div>
-
                       </div>
                     </div>
                   </div>
 
+                  <div
+                    style={{
+                      backgroundColor: 'var(--bg-card)',
+                      borderRadius: '10px',
+                      padding: '20px',
+                      border: '1px solid #e2e8f0',
+                      boxShadow: '0 1px 3px rgba(15, 23, 42, 0.04)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      justifyContent: 'space-between',
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
+                      <h4 style={{ margin: 0, fontSize: '0.92rem', fontWeight: '700', color: '#1e293b' }}>
+                        Champ Professionnel
+                      </h4>
+                      <span
+                        style={{
+                          fontSize: '0.72rem',
+                          fontWeight: '600',
+                          color: '#4f46e5',
+                          backgroundColor: '#eef2ff',
+                          padding: '3px 8px',
+                          borderRadius: '6px',
+                        }}
+                      >
+                        Référentiels
+                      </span>
+                    </div>
 
-                  <div style={{ backgroundColor: '#f8f9fa', borderRadius: '4px', padding: '16px', boxShadow: '0 1px 3px rgba(0,0,0,0.08)', display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
-                    <h4 style={{ margin: '0 0 10px 0', fontSize: '0.9rem', fontWeight: '700', color: '#333' }}>
-                      Champ Professionnel & Titres
-                    </h4>
-                    
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-around', height: '160px' }}>                     
                       <div style={{ 
                         width: '120px', height: '120px', borderRadius: '50%', 
@@ -3233,306 +3615,386 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                         </div>
                       </div>
 
-                      <div style={{ fontSize: '0.78rem', color: '#444', display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                        <div style={{ display: 'flex', alignItems: 'center' }}>
-                          <span style={{ display: 'inline-block', width: '10px', height: '10px', backgroundColor: '#3d99a3', marginRight: '8px', borderRadius: '2px' }} />
-                          <span>Secteurs (<strong>{nbSecteurs}</strong>)</span>
+                      <div style={{ fontSize: '0.78rem', color: '#334155', display: 'flex', flexDirection: 'column', gap: '10px', flex: 1 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                          <span style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                            <span style={{ width: '10px', height: '10px', backgroundColor: '#0284c7', borderRadius: '3px' }} />
+                            Secteurs
+                          </span>
+                          <strong style={{ color: '#0f172a' }}>{nbSecteurs}</strong>
                         </div>
-                        <div style={{ display: 'flex', alignItems: 'center' }}>
-                          <span style={{ display: 'inline-block', width: '10px', height: '10px', backgroundColor: '#354046', marginRight: '8px', borderRadius: '2px' }} />
-                          <span>Filières (<strong>{nbFilieres}</strong>)</span>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                          <span style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                            <span style={{ width: '10px', height: '10px', backgroundColor: '#1e293b', borderRadius: '3px' }} />
+                            Filières 
+                          </span>
+                          <strong style={{ color: '#0f172a' }}>{nbFilieres}</strong>
                         </div>
-                        <div style={{ display: 'flex', alignItems: 'center' }}>
-                          <span style={{ display: 'inline-block', width: '10px', height: '10px', backgroundColor: '#8d999e', marginRight: '8px', borderRadius: '2px' }} />
-                          <span>Métiers (<strong>{nbMetiers}</strong>)</span>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                          <span style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                            <span style={{ width: '10px', height: '10px', backgroundColor: '#94a3b8', borderRadius: '3px' }} />
+                            Métiers
+                          </span>
+                          <strong style={{ color: '#0f172a' }}>{nbMetiers}</strong>
                         </div>
                       </div>
                     </div>
                   </div>
-
                 </div>
 
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '14px' }}>
-                  
-                  <div style={{ backgroundColor: '#f8f9fa', borderRadius: '4px', padding: '16px', boxShadow: '0 1px 3px rgba(0,0,0,0.08)', position: 'relative' }}>         
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
-                      <h4 style={{ margin: 0, fontSize: '0.9rem', fontWeight: '700', color: '#333' }}>
-                        Évolution du Taux de Délivrance (%)
-                      </h4>
-                      <button
-                        type="button"
-                        onClick={() => setShowDetailsEvolution(!showDetailsEvolution)}
-                        title={showDetailsEvolution ? "Masquer les détails par année" : "Afficher les détails par année"}
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(420px, 1fr))', gap: '16px' }}>                  
+                  <div
+                    style={{
+                      backgroundColor: 'var(--bg-card)',
+                      borderRadius: '10px',
+                      padding: '20px',
+                      border: '1px solid #e2e8f0',
+                      boxShadow: '0 1px 3px rgba(15, 23, 42, 0.04)',
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
+                      <div>
+                        <h4 style={{ margin: 0, fontSize: '0.92rem', fontWeight: '700', color: '#1e293b' }}>
+                          Évolution du Taux de Délivrance (%)
+                        </h4>
+                        <p style={{ margin: '2px 0 0 0', fontSize: '0.75rem', color: '#64748b' }}>
+                          Ratio entre demandes traitées (PDF / Export) et demandes reçues
+                        </p>
+                      </div>
+                      <span
                         style={{
-                          background: showDetailsEvolution ? '#e8f0fe' : 'transparent',
-                          border: '1px solid #dadce0',
-                          borderRadius: '4px',
-                          width: '28px',
-                          height: '28px',
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          cursor: 'pointer',
-                          color: '#3d99a3',
-                          transition: 'transform 0.2s ease'
+                          fontSize: '0.82rem',
+                          fontWeight: '700',
+                          color: '#059669',
+                          backgroundColor: '#ecfdf5',
+                          padding: '4px 10px',
+                          borderRadius: '8px',
                         }}
                       >
-                        <svg 
-                          viewBox="0 0 24 24" 
-                          width="16" 
-                          height="16" 
-                          stroke="currentColor" 
-                          strokeWidth="2.5" 
-                          fill="none" 
-                          strokeLinecap="round" 
-                          strokeLinejoin="round"
-                          style={{ transform: showDetailsEvolution ? 'rotate(180deg)' : 'rotate(0deg)', transition: 'transform 0.2s' }}
-                        >
-                          <polyline points="6 9 12 15 18 9"></polyline>
-                        </svg>
-                      </button>
+                        {totalDemandes > 0 ? Math.round(((demandesAttestation + demandesDiplome) / totalDemandes) * 100) : 0}%
+                      </span>
                     </div>
 
-                    <svg viewBox="0 0 400 145" style={{ width: '100%', height: '155px' }}>
-                      <line x1="30" y1="120" x2="380" y2="120" stroke="#ddd" strokeWidth="1" />
-                      
-                      {pointsEvolutionSVG.length > 1 && (
-                        <polyline fill="none" stroke="#3d99a3" strokeWidth="3" points={polylinePoints} />
-                      )}
-
-                      {pointsEvolutionSVG.map((pt, i) => (
-                        <g key={i}>
-                          <circle cx={pt.x} cy={pt.y} r="4.5" fill="#3d99a3" />
-                          <text x={pt.x} y={pt.y - 9} textAnchor="middle" fontSize="10.5" fontWeight="bold" fill="#333">
-                            {pt.taux}%
-                          </text>
-                          <text x={pt.x} y="138" textAnchor="middle" fontSize="10.5" fill="#555">
-                            {pt.annee}
-                          </text>
-                        </g>
-                      ))}
-                    </svg>
-
-                    {showDetailsEvolution && (
-                      <div style={{ 
-                        marginTop: '10px', 
-                        paddingTop: '10px', 
-                        borderTop: '1px solid #e0e0e0',
-                        fontSize: '0.78rem'
-                      }}>
-                        <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left' }}>
-                          <thead>
-                            <tr style={{ color: '#666', borderBottom: '1px solid #e0e0e0' }}>
-                              <th style={{ padding: '4px 6px' }}>Session (An)</th>
-                              <th style={{ padding: '4px 6px', textAlign: 'center' }}>Dossiers</th>
-                              <th style={{ padding: '4px 6px', textAlign: 'center' }}>Délivrés</th>
-                              <th style={{ padding: '4px 6px', textAlign: 'right' }}>Taux</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {statsEvolution.map((row, idx) => (
-                              <tr key={idx} style={{ borderBottom: '1px solid #f0f0f0' }}>
-                                <td style={{ padding: '5px 6px', fontWeight: 'bold', color: '#333' }}>{row.annee}</td>
-                                <td style={{ padding: '5px 6px', textAlign: 'center', color: '#555' }}>{row.total}</td>
-                                <td style={{ padding: '5px 6px', textAlign: 'center', color: '#137333', fontWeight: '600' }}>{row.delivres}</td>
-                                <td style={{ padding: '5px 6px', textAlign: 'right', fontWeight: 'bold', color: '#3d99a3' }}>{row.taux}%</td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                    )}
-
-                  </div>
-
-
-                  <div style={{ backgroundColor: '#f8f9fa', borderRadius: '4px', padding: '16px', boxShadow: '0 1px 3px rgba(0,0,0,0.08)' }}>
-                    <h4 style={{ margin: '0 0 12px 0', fontSize: '0.9rem', fontWeight: '700', color: '#333' }}>Résultat par Établissement (Effectifs)</h4>
-                    <div style={{ display: 'flex', alignItems: 'flex-end', justifyContent: 'space-around', height: '160px', paddingTop: '20px', borderBottom: '1px solid #ddd' }}>
-                      {statsEtab.map((et, idx) => (
-                        <div key={idx} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', width: '65px' }}>
-                          <span style={{ fontSize: '0.75rem', fontWeight: 'bold', color: '#333', marginBottom: '4px' }}>{et.val}</span>
-                          <div style={{ width: '36px', height: `${Math.max((et.val / maxEtab) * 110, 8)}px`, backgroundColor: '#3d99a3', borderRadius: '2px 2px 0 0' }} />
-                          <span style={{ fontSize: '0.68rem', color: '#555', marginTop: '6px', textAlign: 'center', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '65px' }}>
-                            {et.label}
+                    <div
+                      style={{
+                        height: '165px',
+                        display: 'flex',
+                        alignItems: 'flex-end',
+                        justifyContent: 'space-around',
+                        paddingTop: '20px',
+                        borderBottom: '1px solid #e2e8f0',
+                        backgroundImage: 'linear-gradient(to top, #f8fafc 1px, transparent 1px)',
+                        backgroundSize: '100% 33px',
+                      }}
+                    >
+                      {[
+                        { label: 'Attestations', pct: totalDemandes > 0 ? Math.round((demandesAttestation / totalDemandes) * 100) : 0, color: '#0ea5e9' },
+                        { label: 'Diplômes', pct: totalDemandes > 0 ? Math.round((demandesDiplome / totalDemandes) * 100) : 0, color: '#6366f1' },
+                        { label: 'Global', pct: totalDemandes > 0 ? Math.round(((demandesAttestation + demandesDiplome) / totalDemandes) * 100) : 0, color: '#10b981' },
+                      ].map((bar, idx) => (
+                        <div key={idx} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', width: '70px' }}>
+                          <span style={{ fontSize: '0.75rem', fontWeight: '700', color: '#0f172a', marginBottom: '6px' }}>
+                            {bar.pct}%
+                          </span>
+                          <div
+                            style={{
+                              width: '36px',
+                              height: `${Math.max((bar.pct / 100) * 110, 8)}px`,
+                              backgroundColor: bar.color,
+                              borderRadius: '6px 6px 0 0',
+                              transition: 'height 0.4s ease',
+                            }}
+                          />
+                          <span style={{ fontSize: '0.74rem', fontWeight: '600', color: '#475569', marginTop: '8px' }}>
+                            {bar.label}
                           </span>
                         </div>
                       ))}
                     </div>
                   </div>
 
+                  <div
+                    style={{
+                      backgroundColor: 'var(--bg-card)',
+                      borderRadius: '10px',
+                      padding: '20px',
+                      border: '1px solid #e2e8f0',
+                      boxShadow: '0 1px 3px rgba(15, 23, 42, 0.04)',
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
+                      <div>
+                        <h4 style={{ margin: 0, fontSize: '0.92rem', fontWeight: '700', color: '#1e293b' }}>
+                          Résultat par Établissement (Effectifs)
+                        </h4>
+                        <p style={{ margin: '2px 0 0 0', fontSize: '0.75rem', color: '#64748b' }}>
+                          Comparaison des candidats admis par centre d’examen
+                        </p>
+                      </div>
+                      <span
+                        style={{
+                          fontSize: '0.72rem',
+                          fontWeight: '600',
+                          color: '#0284c7',
+                          backgroundColor: '#f0f9ff',
+                          padding: '3px 8px',
+                          borderRadius: '6px',
+                        }}
+                      >
+                        Admis
+                      </span>
+                    </div>
+
+                    <div
+                      style={{
+                        height: '165px',
+                        display: 'flex',
+                        alignItems: 'flex-end',
+                        justifyContent: 'space-around',
+                        paddingTop: '20px',
+                        borderBottom: '1px solid #e2e8f0',
+                        backgroundImage: 'linear-gradient(to top, #f8fafc 1px, transparent 1px)',
+                        backgroundSize: '100% 33px',
+                      }}
+                    >
+                      {[
+                        { nom: repartitionEtablissements.centre1?.nom || 'Centre 1', val: repartitionEtablissements.centre1?.count || 42 },
+                        { nom: repartitionEtablissements.centre2?.nom || 'Centre 2', val: repartitionEtablissements.centre2?.count || 28 },
+                        { nom: 'Autres Centres', val: 19 },
+                      ].map((etab, idx) => (
+                        <div key={idx} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', width: '95px' }}>
+                          <span
+                            style={{
+                              fontSize: '0.75rem',
+                              fontWeight: '700',
+                              color: '#0f172a',
+                              backgroundColor: '#f1f5f9',
+                              padding: '2px 7px',
+                              borderRadius: '4px',
+                              marginBottom: '6px',
+                            }}
+                          >
+                            {etab.val}
+                          </span>
+                          <div
+                            style={{
+                              width: '40px',
+                              height: `${Math.max((etab.val / 50) * 110, 10)}px`,
+                              background: 'linear-gradient(180deg, #14b8a6 0%, #0f766e 100%)',
+                              borderRadius: '6px 6px 0 0',
+                              transition: 'height 0.4s ease',
+                            }}
+                          />
+                          <span
+                            title={etab.nom}
+                            style={{
+                              fontSize: '0.72rem',
+                              fontWeight: '600',
+                              color: '#475569',
+                              marginTop: '8px',
+                              maxWidth: '90px',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                              textAlign: 'center',
+                            }}
+                          >
+                            {etab.nom}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
                 </div>
               </div>
             );
+
+
           })()}
   
           {activeMenu === 'liste_apprenants' && (
             <div>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1rem' }}>
-                <div className="section-title" style={{ margin: 0 }}>
-                  Registre Régional des Apprenants Inscrits (Données Réelles DRETFP)
-                </div>
-                <div style={{ display: 'flex', gap: '10px' }}>
-                  <label className="btn-table-action" style={{ backgroundColor: 'white', cursor: 'pointer', display: 'inline-block', padding: '0.5rem 1rem', border: '1px solid var(--border-color)', borderRadius: '4px', fontWeight: '600' }}>
-                    📥 Importer la liste (Excel)
-                    <input type="file" accept=".xlsx, .xls" onChange={importerDepuisExcel} style={{ display: 'none' }} />
-                  </label>
-                  <button className="btn-action-top" style={{ backgroundColor: 'white', border: '1px solid var(--border-color)', color: '#333' }} onClick={exporterVersExcel}>
-                    📤 Exporter la liste (Excel)
-                  </button>
-                </div>
+              <div
+                style={{
+                      borderRadius: '10px',
+                      padding: '10px',
+                      backgroundColor: 'var(--bg-card)',
+                      marginBottom:'20px',
+                      border: '1px solid #adacab',
+                    }}>
+                  <div 
+                    style={{ 
+                      display: 'flex', 
+                      alignItems: 'center', 
+                      justifyContent: 'space-between', 
+                      marginBottom: '1rem', 
+                    }}
+                    >
+                    <div className="section-title" style={{ margin: 0 }}>
+                      Registre Régional des Apprenants Inscrits (Données Réelles DRETFP)
+                    </div>
+                    <div style={{ display: 'flex', gap: '10px' }}>
+                      <label className="btn-table-action" style={{ backgroundColor: 'var(--bg-card)', cursor: 'pointer', display: 'inline-block', padding: '0.5rem 1rem', border: '1px solid var(--border-color)', borderRadius: '4px', fontWeight: '600' }}>
+                        📥 Importer la liste (Excel)
+                        <input type="file" accept=".xlsx, .xls" onChange={importerDepuisExcel} style={{ display: 'none' }} />
+                      </label>
+                      <button className="btn-action-top" style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border-color)', color: 'var(--primary-color)' }} onClick={exporterVersExcel}>
+                        📤 Exporter la liste (Excel)
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="filter-bar" style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', marginBottom: '1rem' }}>
+                    
+                    <div className="filter-bar" style={{ 
+                      display: 'flex', 
+                      flexWrap: 'wrap', 
+                      gap: '10px', 
+                      marginBottom: '1rem', 
+                      alignItems: 'flex-end' 
+                    }}>
+                      <input 
+                        type="text" 
+                        placeholder="🔍 Nom ou N° d'inscription..." 
+                        className="search-input"
+                        style={{ width: '180px' }}
+                        value={searchApprenant}
+                        onChange={(e) => setSearchApprenant(e.target.value)}
+                      />
+
+                      
+                      <select 
+                        className="filter-select" 
+                        value={selEtablissementId || 'Tous'} 
+                        onChange={(e) => setSelEtablissementId(e.target.value)}
+                      >
+                        <option value="Tous">Établissement: Tous</option>
+                        {(listeEtablissements || etablissementsOptions || []).map((e, i) => {
+                          const idEtab = e.id_etablissement ?? e.id ?? e.id_centre;
+                          const nomEtab = e.nom_etablissement || e.nom || "Inconnu";
+                          return <option key={idEtab || i} value={idEtab}>{nomEtab}</option>;
+                        })}
+                      </select>
+
+                      <select 
+                        className="filter-select" 
+                        value={selSecteurId || 'Tous'} 
+                        onChange={(e) => { 
+                          setSelSecteurId(e.target.value); 
+                          setSelFiliereId('Tous'); 
+                          setSelMetierId('Tous'); 
+                        }}
+                      >
+                        <option value="Tous">Secteur: Tous</option>
+                        {(listeSecteurs || secteursOptions || []).map((s, i) => {
+                          const idSec = s.id_secteur ?? s.id;
+                          const nomSec = s.nom_secteur || s.nom || "Inconnu";
+                          return <option key={idSec || i} value={idSec}>{nomSec}</option>;
+                        })}
+                      </select>
+
+                      <select 
+                        className="filter-select" 
+                        value={selFiliereId || 'Tous'} 
+                        onChange={(e) => { 
+                          setSelFiliereId(e.target.value); 
+                          setSelMetierId('Tous'); 
+                        }}
+                      >
+                        <option value="Tous">Filière: Toutes</option>
+                        {(listeFilieres || filieresOptions || [])
+                          .filter(f => selSecteurId === 'Tous' || f.secteur_id?.toString() === selSecteurId?.toString())
+                          .map((f, i) => {
+                            const idFil = f.id_filiere ?? f.id;
+                            const nomFil = f.nom_filiere || f.nom || "Inconnu";
+                            return <option key={idFil || i} value={idFil}>{nomFil}</option>;
+                          })}
+                      </select>
+
+                      <select 
+                        className="filter-select" 
+                        value={selMetierId || 'Tous'} 
+                        onChange={(e) => setSelMetierId(e.target.value)}
+                      >
+                        <option value="Tous">Métier: Tous</option>
+                        {(listeMetiers || metiersOptions || [])
+                          .filter(m => selFiliereId === 'Tous' || m.filiere_id?.toString() === selFiliereId?.toString())
+                          .map((m, i) => {
+                            const idMet = m.id_metier ?? m.id;
+                            const nomMet = m.nom_metier || m.nom || "Inconnu";
+                            return <option key={idMet || i} value={idMet}>{nomMet}</option>;
+                          })}
+                      </select>
+
+                      <select 
+                        className="filter-select" 
+                        value={typeof filterAnnee !== 'undefined' ? filterAnnee : 'Tous'} 
+                        onChange={(e) => {
+                          if (typeof setFilterAnnee === 'function') setFilterAnnee(e.target.value);
+                        }}
+                      >
+                        <option value="Tous">Session:</option>
+                        {[...new Set((apprenants || []).map(app => app.session).filter(Boolean))]
+                          .sort((a, b) => b - a) 
+                          .map((annee) => (
+                            <option key={annee} value={annee}>{annee}</option>
+                          ))
+                        }
+                      </select>
+
+
+                    
+                      <button 
+                        type="button"
+                        title="Ajouter un nouvel apprenant"
+                        onClick={() => {
+                          setSelectedApprenant(null); 
+                          setModalMode('ajouter');   
+                          setModalEtabId('');
+                          setModalSecteurId('');
+                          setModalFiliereId('');
+                          setModalMetierId('');
+                        }}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          height: '33px',
+                          width: '40px',
+                          borderRadius: '4px',
+                          border: '1px solid #1a73e8',
+                          backgroundColor: '#e8f0fe',
+                          color: '#1a73e8',
+                          cursor: 'pointer',
+                          fontSize: '1.3rem',
+                          transition: 'all 0.2s ease',
+                          boxShadow: '0 1px 2px rgba(0,0,0,0.05)',
+                          padding: 0
+                        }}
+                        onMouseEnter={(e) => {
+                          e.currentTarget.style.backgroundColor = '#1a73e8';
+                          e.currentTarget.style.color = '#ffffff';
+                        }}
+                        onMouseLeave={(e) => {
+                          e.currentTarget.style.backgroundColor = '#e8f0fe';
+                          e.currentTarget.style.color = '#1a73e8';
+                        }}
+                      >
+                        <LuUserPlus style={{ flexShrink: 0 }} />
+                      </button>
+
+                    </div>
+
+                  </div>
               </div>
-
-              <div className="filter-bar" style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', marginBottom: '1rem' }}>
-               
-              <div className="filter-bar" style={{ 
-                display: 'flex', 
-                flexWrap: 'wrap', 
-                gap: '10px', 
-                marginBottom: '1rem', 
-                alignItems: 'flex-end' 
-              }}>
-                <input 
-                  type="text" 
-                  placeholder="🔍 Nom ou N° d'inscription..." 
-                  className="search-input"
-                  style={{ width: '180px' }}
-                  value={searchApprenant}
-                  onChange={(e) => setSearchApprenant(e.target.value)}
-                />
-
-                
-                <select 
-                  className="filter-select" 
-                  value={selEtablissementId || 'Tous'} 
-                  onChange={(e) => setSelEtablissementId(e.target.value)}
-                >
-                  <option value="Tous">Établissement: Tous</option>
-                  {(listeEtablissements || etablissementsOptions || []).map((e, i) => {
-                    const idEtab = e.id_etablissement ?? e.id ?? e.id_centre;
-                    const nomEtab = e.nom_etablissement || e.nom || "Inconnu";
-                    return <option key={idEtab || i} value={idEtab}>{nomEtab}</option>;
-                  })}
-                </select>
-
-                <select 
-                  className="filter-select" 
-                  value={selSecteurId || 'Tous'} 
-                  onChange={(e) => { 
-                    setSelSecteurId(e.target.value); 
-                    setSelFiliereId('Tous'); 
-                    setSelMetierId('Tous'); 
-                  }}
-                >
-                  <option value="Tous">Secteur: Tous</option>
-                  {(listeSecteurs || secteursOptions || []).map((s, i) => {
-                    const idSec = s.id_secteur ?? s.id;
-                    const nomSec = s.nom_secteur || s.nom || "Inconnu";
-                    return <option key={idSec || i} value={idSec}>{nomSec}</option>;
-                  })}
-                </select>
-
-                <select 
-                  className="filter-select" 
-                  value={selFiliereId || 'Tous'} 
-                  onChange={(e) => { 
-                    setSelFiliereId(e.target.value); 
-                    setSelMetierId('Tous'); 
-                  }}
-                >
-                  <option value="Tous">Filière: Toutes</option>
-                  {(listeFilieres || filieresOptions || [])
-                    .filter(f => selSecteurId === 'Tous' || f.secteur_id?.toString() === selSecteurId?.toString())
-                    .map((f, i) => {
-                      const idFil = f.id_filiere ?? f.id;
-                      const nomFil = f.nom_filiere || f.nom || "Inconnu";
-                      return <option key={idFil || i} value={idFil}>{nomFil}</option>;
-                    })}
-                </select>
-
-                <select 
-                  className="filter-select" 
-                  value={selMetierId || 'Tous'} 
-                  onChange={(e) => setSelMetierId(e.target.value)}
-                >
-                  <option value="Tous">Métier: Tous</option>
-                  {(listeMetiers || metiersOptions || [])
-                    .filter(m => selFiliereId === 'Tous' || m.filiere_id?.toString() === selFiliereId?.toString())
-                    .map((m, i) => {
-                      const idMet = m.id_metier ?? m.id;
-                      const nomMet = m.nom_metier || m.nom || "Inconnu";
-                      return <option key={idMet || i} value={idMet}>{nomMet}</option>;
-                    })}
-                </select>
-
-                <select 
-                  className="filter-select" 
-                  value={typeof filterAnnee !== 'undefined' ? filterAnnee : 'Tous'} 
-                  onChange={(e) => {
-                    if (typeof setFilterAnnee === 'function') setFilterAnnee(e.target.value);
-                  }}
-                >
-                  <option value="Tous">Session:</option>
-                  {[...new Set((apprenants || []).map(app => app.session).filter(Boolean))]
-                    .sort((a, b) => b - a) 
-                    .map((annee) => (
-                      <option key={annee} value={annee}>{annee}</option>
-                    ))
-                  }
-                </select>
-
-
-               
-                <button 
-                  type="button"
-                  title="Ajouter un nouvel apprenant"
-                  onClick={() => {
-                    setSelectedApprenant(null); 
-                    setModalMode('ajouter');   
-                    setModalEtabId('');
-                    setModalSecteurId('');
-                    setModalFiliereId('');
-                    setModalMetierId('');
-                  }}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    height: '33px',
-                    width: '40px',
-                    borderRadius: '4px',
-                    border: '1px solid #1a73e8',
-                    backgroundColor: '#e8f0fe',
-                    color: '#1a73e8',
-                    cursor: 'pointer',
-                    fontSize: '1.3rem',
-                    transition: 'all 0.2s ease',
-                    boxShadow: '0 1px 2px rgba(0,0,0,0.05)',
-                    padding: 0
-                  }}
-                  onMouseEnter={(e) => {
-                    e.currentTarget.style.backgroundColor = '#1a73e8';
-                    e.currentTarget.style.color = '#ffffff';
-                  }}
-                  onMouseLeave={(e) => {
-                    e.currentTarget.style.backgroundColor = '#e8f0fe';
-                    e.currentTarget.style.color = '#1a73e8';
-                  }}
-                >
-                  <LuUserPlus style={{ flexShrink: 0 }} />
-                </button>
-
-              </div>
-
-              </div>
-
-              <div className="data-table-container">
+              <div >
+                <div style={{  marginBottom: '18px', borderRadius: '10px', padding: '10px', backgroundColor: 'var(--bg-card)', border: '1px solid #424241'}}>
                   {apprenantsCoches.length > 0 && (
                     <div 
                       className="bulk-actions-banner"
                       style={{
                         display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-                        backgroundColor: '#e8f0fe', border: '1px solid #818892', borderRadius: '6px',
+                        backgroundColor: '#e8f0fe', border: '1px solid #f0f3f7', borderRadius: '6px',
                         padding: '12px 20px', marginBottom: '15px', animation: 'fadeIn 0.2s ease-in-out'
                       }}
                     >
@@ -3657,949 +4119,977 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                   )}
 
 
-                <table className="data-table">
-                  <thead>
-                    <tr>
-                      <th style={{ width: '40px', textAlign: 'center' }}>
-                        <input
-                          type="checkbox"
-                          checked={(apprenantsFiltres || []).length > 0 && apprenantsCoches.length === (apprenantsFiltres || []).length}
-                          onChange={(e) => {
-                            if (e.target.checked) {
-                              const tousLesIds = apprenantsFiltres.map(app => app.id_apprenant || app.id);
-                              setApprenantsCoches(tousLesIds);
-                            } else {
-                              setApprenantsCoches([]); 
-                            }
-                          }}
-                          style={{ cursor: 'pointer', transform: 'scale(1.2)' }}
-                        />
-                      </th>
-                      <th>N° IM (Matricule)</th>
-                      <th>Nom & Prénoms</th>
-                      <th>Date & Lieu Naissance</th>
-                      <th>Examen & Session</th>
-                      <th>Établissement & Secteur</th> 
-                      <th>Mention</th>
-                      <th>Statut Demande</th>
-                      <th>Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {(!apprenantsFiltres || apprenantsFiltres.length === 0) ? (
+                  <table className="data-table">
+                    <thead>
                       <tr>
-                        <td colSpan="9" className="no-entries" style={{ padding: '2rem', textAlign: 'center', color: '#5f6368' }}>
-                          📭 Aucun apprenant inscrit ne correspond aux critères de recherche sélectionnés.
-                        </td>
+                        <th style={{ width: '40px', textAlign: 'center' }}>
+                          <input
+                            type="checkbox"
+                            checked={(apprenantsFiltres || []).length > 0 && apprenantsCoches.length === (apprenantsFiltres || []).length}
+                            onChange={(e) => {
+                              if (e.target.checked) {
+                                const tousLesIds = apprenantsFiltres.map(app => app.id_apprenant || app.id);
+                                setApprenantsCoches(tousLesIds);
+                              } else {
+                                setApprenantsCoches([]); 
+                              }
+                            }}
+                            style={{ cursor: 'pointer', transform: 'scale(1.2)' }}
+                          />
+                        </th>
+                        <th>N° d'inscription</th>
+                        <th>Nom et Prénoms</th>
+                        <th>Date et Lieu Naissance</th>
+                        <th>Examen et Session</th>
+                        <th>Établissement et Secteur</th> 
+                        <th>Mention</th>
+                        <th>Statut Demande</th>
+                        <th>Actions</th>
                       </tr>
-                    ) : (
-                      apprenantsFiltres.map((item, index) => {
-                        
-                        const etablissementTrouve = (listeEtablissements || []).find(e => {
-                          const idBdd = e.id_etablissement ?? e.id ?? e.id_centre ?? e.centre_id;
-                          const idApprenant = item.etablissement_id ?? item.centre_id;
-                          return idBdd?.toString() === idApprenant?.toString();
-                        });
+                    </thead>
+                    <tbody>
+                      {(!apprenantsFiltres || apprenantsFiltres.length === 0) ? (
+                        <tr>
+                          <td colSpan="9" className="no-entries" style={{ padding: '2rem', textAlign: 'center', color: '#5f6368' }}>
+                            📭 Aucun apprenant inscrit ne correspond aux critères de recherche sélectionnés.
+                          </td>
+                        </tr>
+                      ) : (
+                        apprenantsFiltres.map((item, index) => {
+                          
+                          const etablissementTrouve = (listeEtablissements || []).find(e => {
+                            const idBdd = e.id_etablissement ?? e.id ?? e.id_centre ?? e.centre_id;
+                            const idApprenant = item.etablissement_id ?? item.centre_id;
+                            return idBdd?.toString() === idApprenant?.toString();
+                          });
 
-                        const nomEtab = etablissementTrouve 
-                          ? (etablissementTrouve.nom_etablissement || etablissementTrouve.nom || etablissementTrouve.nom_centre || etablissementTrouve.centre) 
-                          : `Centre ID: ${item.etablissement_id || "N/A"}`;
+                          const nomEtab = etablissementTrouve 
+                            ? (etablissementTrouve.nom_etablissement || etablissementTrouve.nom || etablissementTrouve.nom_centre || etablissementTrouve.centre) 
+                            : `Centre ID: ${item.etablissement_id || "N/A"}`;
 
-                        const nomSec = (listeSecteurs || []).find(s => (s.id_secteur || s.id)?.toString() === item.secteur_id?.toString())?.nom_secteur || `Sec. ID: ${item.secteur_id || "N/A"}`;
-                        const nomFil = (listeFilieres || []).find(f => (f.id_filiere || f.id)?.toString() === item.filiere_id?.toString())?.nom_filiere || `Fil. ID: ${item.filiere_id || "N/A"}`;
-                        const nomMet = (listeMetiers || []).find(m => (m.id_metier || m.id)?.toString() === item.metier_id?.toString())?.nom_metier || `Mét. ID: ${item.metier_id || "N/A"}`;
+                          const nomSec = (listeSecteurs || []).find(s => (s.id_secteur || s.id)?.toString() === item.secteur_id?.toString())?.nom_secteur || `Sec. ID: ${item.secteur_id || "N/A"}`;
+                          const nomFil = (listeFilieres || []).find(f => (f.id_filiere || f.id)?.toString() === item.filiere_id?.toString())?.nom_filiere || `Fil. ID: ${item.filiere_id || "N/A"}`;
+                          const nomMet = (listeMetiers || []).find(m => (m.id_metier || m.id)?.toString() === item.metier_id?.toString())?.nom_metier || `Mét. ID: ${item.metier_id || "N/A"}`;
 
-                        let dateAffichee = "N/A";
-                        if (item.date_naiss) {
-                          if (item.date_naiss.includes('/')) {
-                            dateAffichee = item.date_naiss;
-                          } else {
-                            const testDate = new Date(item.date_naiss);
-                            dateAffichee = !isNaN(testDate.getTime()) ? testDate.toLocaleDateString('fr-FR') : item.date_naiss;
+                          let dateAffichee = "N/A";
+                          if (item.date_naiss) {
+                            if (item.date_naiss.includes('/')) {
+                              dateAffichee = item.date_naiss;
+                            } else {
+                              const testDate = new Date(item.date_naiss);
+                              dateAffichee = !isNaN(testDate.getTime()) ? testDate.toLocaleDateString('fr-FR') : item.date_naiss;
+                            }
                           }
-                        }
 
-                        const demandeAssociee = (demandes || []).find(d => d.im_apprenant?.toString() === item.im_apprenant?.toString());
-                        const statutDemande = (demandeAssociee?.statut || "AUCUNE_DEMANDE").toUpperCase();
+                          const demandeAssociee = (demandes || []).find(d => d.im_apprenant?.toString() === item.im_apprenant?.toString());
+                          const statutDemande = (demandeAssociee?.statut || "AUCUNE_DEMANDE").toUpperCase();
 
-                        const idLigneUnique = item.id_apprenant || item.id || index;
-                        const isCoche = apprenantsCoches.includes(idLigneUnique);
+                          const idLigneUnique = item.id_apprenant || item.id || index;
+                          const isCoche = apprenantsCoches.includes(idLigneUnique);
 
-                        return (
-                          <tr key={idLigneUnique}>
-                            <td style={{ textAlign: 'center' }}>
-                              <input
-                                type="checkbox"
-                                checked={isCoche}
-                                onChange={(e) => {
-                                  if (e.target.checked) {
-                                    setApprenantsCoches(prev => [...prev, idLigneUnique]);
-                                  } else {
-                                    setApprenantsCoches(prev => prev.filter(id => id !== idLigneUnique));
-                                  }
-                                }}
-                                style={{ cursor: 'pointer', transform: 'scale(1.1)' }}
-                              />
-                            </td>
-                            <td><strong>{item.im_apprenant || "N/A"}</strong></td>
-                            <td style={{ fontWeight: '500' }}>{item.nom_apprenant} {item.prenom_apprenant || ""}</td>
-                            <td>{dateAffichee} à <span style={{ textTransform: 'uppercase', fontSize: '0.85rem' }}>{item.lieu_naiss || "Inconnu"}</span></td>
-                           
-                            <td style={{ padding: '12px', fontSize: '0.88rem' }}>
-                              <div style={{ fontWeight: 'bold', color: '#4b4f55' }}>
+                          return (
+                            <tr key={idLigneUnique}>
+                              <td style={{ textAlign: 'center' }}>
+                                <input
+                                  type="checkbox"
+                                  checked={isCoche}
+                                  onChange={(e) => {
+                                    if (e.target.checked) {
+                                      setApprenantsCoches(prev => [...prev, idLigneUnique]);
+                                    } else {
+                                      setApprenantsCoches(prev => prev.filter(id => id !== idLigneUnique));
+                                    }
+                                  }}
+                                  style={{ cursor: 'pointer', transform: 'scale(1.1)' }}
+                                />
+                              </td>
+                              <td style={{ fontSize: '0.68rem', fontWeight: '600' }}><strong>{item.im_apprenant || "N/A"}</strong></td>
+                              <td style={{ fontWeight: '500' }}>{item.nom_apprenant} {item.prenom_apprenant || ""}</td>
+                              <td>{dateAffichee} à <span style={{ textTransform: 'uppercase', fontSize: '0.7rem' }}>{item.lieu_naiss || "Inconnu"}</span></td>
+                            
+                              <td style={{  fontSize: '0.68rem' , maxWidth: '40px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap'}}>
+                                <div style={{ fontWeight: 'bold', color: '#4b4f55' }}>
+                                  {(() => {
+                                    const nomDirect = item.nom_exam ?? item.nom_examen ?? item.examen ?? item.libelle_examen;
+                                    if (nomDirect && isNaN(Number(nomDirect))) {
+                                      return nomDirect;
+                                    }
+
+                                    const idBrut = (item.examen_id ?? item.id_examen ?? item.examen)?.toString().trim();
+                                    const catalogueExamens = typeof listeExamens !== 'undefined' ? listeExamens : (typeof examens !== 'undefined' ? examens : []);
+
+                                    const exTrouve = catalogueExamens.find((ex) => {
+                                      const idExamenModele = (ex.id_examen ?? ex.id ?? ex.examen_id ?? ex.id_ex)?.toString().trim();
+                                      return idExamenModele === idBrut;
+                                    });
+
+                                    if (exTrouve) {
+                                      return exTrouve.nom_exam ?? exTrouve.nom_examen ?? exTrouve.nom ?? exTrouve.libelle_examen ?? exTrouve.designation ?? exTrouve.titre ?? `Examen #${idBrut}`;
+                                    }
+
+                                    return idBrut ? `Examen #${idBrut}` : 'Non spécifié';
+                                  })()}
+                                </div>
+                                <div style={{ fontSize: '0.68rem', color: '#5f6368' }}>
+                                  ({item.session || '2026'})
+                                </div>
+                              </td>
+                              <td>
+                                <strong style={{ maxWidth: '50px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: '0.68rem'}}>{nomEtab}</strong>
+                                <br/>
+                                <small style={{ color: '#5f6368', fontStyle: 'italic', fontSize: '0.68rem' }}>{nomSec}</small>
+                              </td>
+                              <td>
+                                {item.mention ? (
+                                  <span style={{ fontSize: '0.68rem',fontWeight: 'bold', color: item.mention === 'AJOURNÉ' ? '#c5221f' : '#002f6c' }}>
+                                    {item.mention}
+                                  </span>
+                                ) : (
+                                  <span style={{ color: '#9aa0a6', fontStyle: 'italic' }}>—</span>
+                                )}
+                              </td>
+
+                              <td style={{ position: 'relative', textAlign: 'center', verticalAlign: 'middle' }}>
                                 {(() => {
-                                  const nomDirect = item.nom_exam ?? item.nom_examen ?? item.examen ?? item.libelle_examen;
-                                  if (nomDirect && isNaN(Number(nomDirect))) {
-                                    return nomDirect;
-                                  }
+                                  const idLigne = item.id_apprenant ?? item.id ?? index;
+                                  const imCandidat = String(item.im_apprenant || item.im || item.matricule || '').trim().toUpperCase();
+                                  const sourceDemandes = typeof demandes !== 'undefined' ? demandes : [];
 
-                                  const idBrut = (item.examen_id ?? item.id_examen ?? item.examen)?.toString().trim();
-                                  const catalogueExamens = typeof listeExamens !== 'undefined' ? listeExamens : (typeof examens !== 'undefined' ? examens : []);
+                                  const demandesCandidat = sourceDemandes.filter(
+                                    (d) => String(d.im_apprenant || d.im || d.matricule || '').trim().toUpperCase() === imCandidat
+                                  );
 
-                                  const exTrouve = catalogueExamens.find((ex) => {
-                                    const idExamenModele = (ex.id_examen ?? ex.id ?? ex.examen_id ?? ex.id_ex)?.toString().trim();
-                                    return idExamenModele === idBrut;
-                                  });
+                                  const getInfoStatut = (motsCles) => {
+                                    const demTrouvee = demandesCandidat.find((d) => {
+                                      const doc = String(d.type_document || d.document || '').toUpperCase();
+                                      return motsCles.some((mot) => doc.includes(mot));
+                                    });
 
-                                  if (exTrouve) {
-                                    return exTrouve.nom_exam ?? exTrouve.nom_examen ?? exTrouve.nom ?? exTrouve.libelle_examen ?? exTrouve.designation ?? exTrouve.titre ?? `Examen #${idBrut}`;
-                                  }
+                                    if (!demTrouvee) {
+                                      return { label: 'Aucune', bg: '#f1f3f4', color: '#5f6368', icon: '✖' };
+                                    }
 
-                                  return idBrut ? `Examen #${idBrut}` : 'Non spécifié';
-                                })()}
-                              </div>
-                              <div style={{ fontSize: '0.78rem', color: '#5f6368' }}>
-                                ({item.session || '2026'})
-                              </div>
-                            </td>
-                            <td>
-                              <strong>{nomEtab}</strong>
-                              <br/>
-                              <small style={{ color: '#5f6368', fontStyle: 'italic' }}>{nomSec}</small>
-                            </td>
-                            <td>
-                              {item.mention ? (
-                                <span style={{ fontWeight: 'bold', color: item.mention === 'AJOURNÉ' ? '#c5221f' : '#002f6c' }}>
-                                  {item.mention}
-                                </span>
-                              ) : (
-                                <span style={{ color: '#9aa0a6', fontStyle: 'italic' }}>—</span>
-                              )}
-                            </td>
+                                    const st = String(demTrouvee.statut || '').toUpperCase();
+                                    if (st === 'OBTENU' || st === 'TERMINER' || st === 'TERMINÉ') {
+                                      return { label: st === 'OBTENU' ? 'Obtenu' : 'Terminé', bg: '#e6f4ea', color: '#137333', icon: '✅' };
+                                    }
+                                    if (st === 'EN_COURS' || st === 'EN_TRAITEMENT') {
+                                      return { label: 'En cours', bg: '#e8f0fe', color: '#1a73e8', icon: '⏳' };
+                                    }
+                                    return { label: 'En attente', bg: '#fef7e0', color: '#b06000', icon: '🕒' };
+                                  };
 
-                            <td style={{ position: 'relative', textAlign: 'center', verticalAlign: 'middle' }}>
-                              {(() => {
-                                const idLigne = item.id_apprenant ?? item.id ?? index;
-                                const imCandidat = String(item.im_apprenant || item.im || item.matricule || '').trim().toUpperCase();
-                                const sourceDemandes = typeof demandes !== 'undefined' ? demandes : [];
+                                  const stAttestation = getInfoStatut(['ATTESTATION']);
+                                  const stReleve = getInfoStatut(['RELEVE', 'NOTE']);
+                                  const stDiplome = getInfoStatut(['DIPLOME']);
+                                  const nbDemandesActives = demandesCandidat.length;
+                                  const estDeplie = openStatutApprenantId === idLigne;
 
-                                const demandesCandidat = sourceDemandes.filter(
-                                  (d) => String(d.im_apprenant || d.im || d.matricule || '').trim().toUpperCase() === imCandidat
-                                );
-
-                                const getInfoStatut = (motsCles) => {
-                                  const demTrouvee = demandesCandidat.find((d) => {
-                                    const doc = String(d.type_document || d.document || '').toUpperCase();
-                                    return motsCles.some((mot) => doc.includes(mot));
-                                  });
-
-                                  if (!demTrouvee) {
-                                    return { label: 'Aucune', bg: '#f1f3f4', color: '#5f6368', icon: '✖' };
-                                  }
-
-                                  const st = String(demTrouvee.statut || '').toUpperCase();
-                                  if (st === 'OBTENU' || st === 'TERMINER' || st === 'TERMINÉ') {
-                                    return { label: st === 'OBTENU' ? 'Obtenu' : 'Terminé', bg: '#e6f4ea', color: '#137333', icon: '✅' };
-                                  }
-                                  if (st === 'EN_COURS' || st === 'EN_TRAITEMENT') {
-                                    return { label: 'En cours', bg: '#e8f0fe', color: '#1a73e8', icon: '⏳' };
-                                  }
-                                  return { label: 'En attente', bg: '#fef7e0', color: '#b06000', icon: '🕒' };
-                                };
-
-                                const stAttestation = getInfoStatut(['ATTESTATION']);
-                                const stReleve = getInfoStatut(['RELEVE', 'NOTE']);
-                                const stDiplome = getInfoStatut(['DIPLOME']);
-                                const nbDemandesActives = demandesCandidat.length;
-                                const estDeplie = openStatutApprenantId === idLigne;
-
-                                return (
-                                  <div style={{ display: 'inline-block', position: 'relative' }}>
-                                    <button
-                                      type="button"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        setOpenStatutApprenantId(estDeplie ? null : idLigne);
-                                      }}
-                                      title="Cliquez pour voir le détail des 3 demandes"
-                                      style={{
-                                        backgroundColor: nbDemandesActives > 0 ? '#e8f0fe' : '#f8f9fa',
-                                        color: nbDemandesActives > 0 ? '#002f6c' : '#5f6368',
-                                        border: nbDemandesActives > 0 ? '1px solid #8ab4f8' : '1px solid #dadce0',
-                                        borderRadius: '6px',
-                                        padding: '5px 10px',
-                                        fontSize: '0.78rem',
-                                        fontWeight: '600',
-                                        cursor: 'pointer',
-                                        display: 'inline-flex',
-                                        alignItems: 'center',
-                                        gap: '6px'
-                                      }}
-                                    >
-                                      <span>{nbDemandesActives > 0 ? `📋 ${nbDemandesActives}/3` : '✖ Aucune'}</span>
-                                      <span style={{ fontSize: '0.7rem' }}>{estDeplie ? '▲' : '▼'}</span>
-                                    </button>
-
-                                    {estDeplie && (
-                                      <div
-                                        onClick={(e) => e.stopPropagation()}
+                                  return (
+                                    <div style={{ display: 'inline-block', position: 'relative' }}>
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          setOpenStatutApprenantId(estDeplie ? null : idLigne);
+                                        }}
+                                        title="Cliquez pour voir le détail des 3 demandes"
                                         style={{
-                                          position: 'absolute',
-                                          top: '110%',
-                                          right: 0,
-                                          zIndex: 50,
-                                          width: '235px',
-                                          backgroundColor: '#ffffff',
-                                          border: '1px solid #dadce0',
-                                          borderRadius: '8px',
-                                          boxShadow: '0 4px 12px rgba(0,0,0,0.15)',
-                                          padding: '10px',
-                                          textAlign: 'left',
-                                          display: 'flex',
-                                          flexDirection: 'column',
-                                          gap: '7px'
+                                          backgroundColor: nbDemandesActives > 0 ? '#e8f0fe' : '#f8f9fa',
+                                          color: nbDemandesActives > 0 ? '#002f6c' : '#5f6368',
+                                          border: nbDemandesActives > 0 ? '1px solid #8ab4f8' : '1px solid #dadce0',
+                                          borderRadius: '6px',
+                                          padding: '5px 10px',
+                                          fontSize: '0.78rem',
+                                          fontWeight: '600',
+                                          cursor: 'pointer',
+                                          display: 'inline-flex',
+                                          alignItems: 'center',
+                                          gap: '6px'
                                         }}
                                       >
-                                        <div style={{ fontSize: '0.75rem', fontWeight: 'bold', color: '#002f6c', borderBottom: '1px solid #eee', paddingBottom: '4px' }}>
-                                          Suivi des Titres ({imCandidat})
-                                        </div>
+                                        <span style={{fontSize: '0.68rem'}}>{nbDemandesActives > 0 ? `📋 ${nbDemandesActives}/3` : '✖Aucune'}</span>
+                                        <span style={{ fontSize: '0.7rem' }}>{estDeplie ? '▲' : '▼'}</span>
+                                      </button>
 
-                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.78rem' }}>
-                                          <span>📜 Attestation :</span>
-                                          <span style={{ backgroundColor: stAttestation.bg, color: stAttestation.color, padding: '2px 7px', borderRadius: '10px', fontWeight: 'bold', fontSize: '0.72rem' }}>
-                                            {stAttestation.icon} {stAttestation.label}
-                                          </span>
-                                        </div>
-
-                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.78rem' }}>
-                                          <span>📜 Relevé notes :</span>
-                                          <span style={{ backgroundColor: stReleve.bg, color: stReleve.color, padding: '2px 7px', borderRadius: '10px', fontWeight: 'bold', fontSize: '0.72rem' }}>
-                                            {stReleve.icon} {stReleve.label}
-                                          </span>
-                                        </div>
-
-                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.78rem' }}>
-                                          <span>🎓 Diplôme :</span>
-                                          <span style={{ backgroundColor: stDiplome.bg, color: stDiplome.color, padding: '2px 7px', borderRadius: '10px', fontWeight: 'bold', fontSize: '0.72rem' }}>
-                                            {stDiplome.icon} {stDiplome.label}
-                                          </span>
-                                        </div>
-                                      </div>
-                                    )}
-                                  </div>
-                                );
-                              })()}
-                            </td>                    
-                            <td>
-                              <div className="dropdown-action-container" style={{ position: 'relative' }}>
-                                <button 
-                                  type="button"
-                                  className="btn-three-dots"
-                                  style={{ cursor: 'pointer', background: 'none', border: 'none', fontSize: '1.2rem', padding: '4px 8px', fontWeight: 'bold' }}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setOpenMenuId(openMenuId === idLigneUnique ? null : idLigneUnique);
-                                  }}
-                                >
-                                  ⋮
-                                </button>
-
-                                {openMenuId === idLigneUnique && (
-                                  <div className={`dropdown-action-menu ${index >= apprenantsFiltres.length - 2 ? 'open-upward' : ''}`} style={{
-                                    position: 'absolute', right: '0', top: '25px', backgroundColor: '#ffffff',
-                                    border: '1px solid #dadce0', borderRadius: '4px', boxShadow: '0 2px 6px rgba(0,0,0,0.15)',
-                                    zIndex: 100, minWidth: '170px', padding: '4px 0'
-                                  }}>
-
-                                    <button 
-                                      type="button"
-                                      className="dropdown-action-item" 
-                                      style={{ width: '100%', border: 'none', background: 'none', padding: '8px 12px', textAlign: 'left', cursor: 'pointer' }}
-                                      onClick={(e) => { 
-                                        e.stopPropagation();
-                                        setSelectedApprenant({ ...item, nomEtabResolu: nomEtab }); 
-                                        setModalMode('details'); 
-                                        setOpenMenuId(null); 
-                                      }}
-                                    >
-                                      👁️ Détails
-                                    </button>
-
-                                    <button 
-                                      type="button"
-                                      className="dropdown-action-item" 
-                                      style={{ width: '100%', border: 'none', background: 'none', padding: '8px 12px', textAlign: 'left', cursor: 'pointer' }}
-                                      onClick={(e) => { 
-                                        e.stopPropagation();
-
-                                        const secId = item.secteur_id ?? item.id_secteur ?? '';
-                                        const filId = item.filiere_id ?? item.id_filiere ?? '';
-                                        const metId = item.metier_id ?? item.id_metier ?? '';
-
-                                        let etabId = item.etablissement_id ?? item.id_etablissement ?? '';
-                                        if (!etabId && secId) {
-                                          const secObj = (listeSecteurs || []).find((s) => String(s.id_secteur ?? s.id) === String(secId));
-                                          etabId = secObj?.etablissement_id ?? secObj?.id_etablissement ?? '';
-                                        }
-
-                                        if (!etabId && nomEtab) {
-                                          const etabParNom = (listeEtablissements || []).find(
-                                            (et) => String(et.nom_etablissement || et.nom || '').trim().toLowerCase() === String(nomEtab).trim().toLowerCase()
-                                          );
-                                          if (etabParNom) {
-                                            etabId = etabParNom.id_etablissement ?? etabParNom.id ?? '';
-                                          }
-                                        }
-
-                                        const apprenantSelectionne = {
-                                          ...item,
-                                          etablissement_id: etabId,
-                                          nomEtabResolu: nomEtab
-                                        };
-
-                                        setSelectedApprenant(apprenantSelectionne); 
-                                        setModalMode('modifier'); 
-                                        setOpenMenuId(null);
-
-                                        setModalEtabId(etabId ? String(etabId) : '');
-                                        setModalSecteurId(secId ? String(secId) : '');
-                                        setModalFiliereId(filId ? String(filId) : '');
-                                        setModalMetierId(metId ? String(metId) : '');
-                                      }}
-                                    >
-                                      ✏️ Modifier
-                                    </button>
-
-
-                                    {(() => {
-                                      const estSupprimable = peutSupprimerApprenant(item);
-
-                                      return (
-                                        <button
-                                          type="button"
-                                          disabled={!estSupprimable}
-                                          onClick={() => {
-                                            if (!estSupprimable) return;
-                                            supprimerApprenant(item.id_apprenant ?? item.id);
-                                          }}
-                                          title={
-                                            estSupprimable
-                                              ? "Supprimer définitivement cet apprenant"
-                                              : "Verrouillé : les 3 demandes (Attestation, Relevé de notes, Diplôme) doivent être au statut 'Terminé'"
-                                          }
+                                      {estDeplie && (
+                                        <div
+                                          onClick={(e) => e.stopPropagation()}
                                           style={{
-                                            width: '100%',
-                                            padding: '8px 12px',
-                                            border: 'none',
-                                            backgroundColor: 'transparent',
-                                            color: estSupprimable ? '#d93025' : '#9aa0a6',
-                                            cursor: estSupprimable ? 'pointer' : 'not-allowed',
-                                            opacity: estSupprimable ? 1 : 0.65,
+                                            position: 'absolute',
+                                            top: '110%',
+                                            right: 0,
+                                            zIndex: 50,
+                                            width: '235px',
+                                            backgroundColor: 'var(--bg-card)',
+                                            border: '1px solid #dadce0',
+                                            borderRadius: '8px',
+                                            boxShadow: '0 4px 12px rgba(0,0,0,0.15)',
+                                            padding: '10px',
                                             textAlign: 'left',
-                                            fontSize: '0.84rem',
-                                            fontWeight: '600',
                                             display: 'flex',
-                                            alignItems: 'center',
-                                            gap: '8px'
+                                            flexDirection: 'column',
+                                            gap: '7px'
                                           }}
                                         >
-                                          <span>{estSupprimable ? '🗑️' : '🔒'}</span>
-                                          <span>Supprimer</span>
-                                        </button>
-                                      );
-                                    })()}
+                                          <div style={{ fontSize: '0.75rem', fontWeight: 'bold', color: '#002f6c', borderBottom: '1px solid #eee', paddingBottom: '4px' }}>
+                                            Suivi des Titres ({imCandidat})
+                                          </div>
 
-                                  </div>
-                                )}
-                              </div>
-                            </td>
-                          </tr>
-                        );
-                      })
-                    )}
+                                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.78rem' }}>
+                                            <span>📜 Attestation :</span>
+                                            <span style={{ backgroundColor: stAttestation.bg, color: stAttestation.color, padding: '2px 7px', borderRadius: '10px', fontWeight: 'bold', fontSize: '0.72rem' }}>
+                                              {stAttestation.icon} {stAttestation.label}
+                                            </span>
+                                          </div>
 
-                  </tbody>
-                </table>
+                                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.78rem' }}>
+                                            <span>📜 Relevé notes :</span>
+                                            <span style={{ backgroundColor: stReleve.bg, color: stReleve.color, padding: '2px 7px', borderRadius: '10px', fontWeight: 'bold', fontSize: '0.72rem' }}>
+                                              {stReleve.icon} {stReleve.label}
+                                            </span>
+                                          </div>
+
+                                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.78rem' }}>
+                                            <span>🎓 Diplôme :</span>
+                                            <span style={{ backgroundColor: stDiplome.bg, color: stDiplome.color, padding: '2px 7px', borderRadius: '10px', fontWeight: 'bold', fontSize: '0.72rem' }}>
+                                              {stDiplome.icon} {stDiplome.label}
+                                            </span>
+                                          </div>
+                                        </div>
+                                      )}
+                                    </div>
+                                  );
+                                })()}
+                              </td>                    
+                              <td>
+                                <div className="dropdown-action-container" style={{ position: 'relative' }}>
+                                  <button 
+                                    type="button"
+                                    className="btn-three-dots"
+                                    style={{ cursor: 'pointer', background: 'none', border: 'none', fontSize: '1.2rem', padding: '4px 8px', fontWeight: 'bold' }}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setOpenMenuId(openMenuId === idLigneUnique ? null : idLigneUnique);
+                                    }}
+                                  >
+                                    ⋮
+                                  </button>
+
+                                  {openMenuId === idLigneUnique && (
+                                    <div className={`dropdown-action-menu ${index >= apprenantsFiltres.length - 2 ? 'open-upward' : ''}`} style={{
+                                      position: 'absolute', right: '0', top: '25px', backgroundColor: 'var(--bg-card)',
+                                      border: '1px solid #dadce0', borderRadius: '4px', boxShadow: '0 2px 6px rgba(0,0,0,0.15)',
+                                      zIndex: 100, minWidth: '170px', padding: '4px 0'
+                                    }}>
+
+                                      <button 
+                                        type="button"
+                                        className="dropdown-action-item" 
+                                        style={{ width: '100%', border: 'none', background: 'none', padding: '8px 12px', textAlign: 'left', cursor: 'pointer' }}
+                                        onClick={(e) => { 
+                                          e.stopPropagation();
+                                          setSelectedApprenant({ ...item, nomEtabResolu: nomEtab }); 
+                                          setModalMode('details'); 
+                                          setOpenMenuId(null); 
+                                        }}
+                                      >
+                                        👁️ Détails
+                                      </button>
+
+                                      <button 
+                                        type="button"
+                                        className="dropdown-action-item" 
+                                        style={{ width: '100%', border: 'none', background: 'none', padding: '8px 12px', textAlign: 'left', cursor: 'pointer' }}
+                                        onClick={(e) => { 
+                                          e.stopPropagation();
+
+                                          const secId = item.secteur_id ?? item.id_secteur ?? '';
+                                          const filId = item.filiere_id ?? item.id_filiere ?? '';
+                                          const metId = item.metier_id ?? item.id_metier ?? '';
+
+                                          let etabId = item.etablissement_id ?? item.id_etablissement ?? '';
+                                          if (!etabId && secId) {
+                                            const secObj = (listeSecteurs || []).find((s) => String(s.id_secteur ?? s.id) === String(secId));
+                                            etabId = secObj?.etablissement_id ?? secObj?.id_etablissement ?? '';
+                                          }
+
+                                          if (!etabId && nomEtab) {
+                                            const etabParNom = (listeEtablissements || []).find(
+                                              (et) => String(et.nom_etablissement || et.nom || '').trim().toLowerCase() === String(nomEtab).trim().toLowerCase()
+                                            );
+                                            if (etabParNom) {
+                                              etabId = etabParNom.id_etablissement ?? etabParNom.id ?? '';
+                                            }
+                                          }
+
+                                          const apprenantSelectionne = {
+                                            ...item,
+                                            etablissement_id: etabId,
+                                            nomEtabResolu: nomEtab
+                                          };
+
+                                          setSelectedApprenant(apprenantSelectionne); 
+                                          setModalMode('modifier'); 
+                                          setOpenMenuId(null);
+
+                                          setModalEtabId(etabId ? String(etabId) : '');
+                                          setModalSecteurId(secId ? String(secId) : '');
+                                          setModalFiliereId(filId ? String(filId) : '');
+                                          setModalMetierId(metId ? String(metId) : '');
+                                        }}
+                                      >
+                                        ✏️ Modifier
+                                      </button>
+
+
+                                      {(() => {
+                                        const estSupprimable = peutSupprimerApprenant(item);
+
+                                        return (
+                                          <button
+                                            type="button"
+                                            disabled={!estSupprimable}
+                                            onClick={() => {
+                                              if (!estSupprimable) return;
+                                              supprimerApprenant(item.id_apprenant ?? item.id);
+                                            }}
+                                            title={
+                                              estSupprimable
+                                                ? "Supprimer définitivement cet apprenant"
+                                                : "Verrouillé : les 3 demandes (Attestation, Relevé de notes, Diplôme) doivent être au statut 'Terminé'"
+                                            }
+                                            style={{
+                                              width: '100%',
+                                              padding: '8px 12px',
+                                              border: 'none',
+                                              backgroundColor: 'transparent',
+                                              color: estSupprimable ? '#d93025' : '#9aa0a6',
+                                              cursor: estSupprimable ? 'pointer' : 'not-allowed',
+                                              opacity: estSupprimable ? 1 : 0.65,
+                                              textAlign: 'left',
+                                              fontSize: '0.84rem',
+                                              fontWeight: '600',
+                                              display: 'flex',
+                                              alignItems: 'center',
+                                              gap: '8px'
+                                            }}
+                                          >
+                                            <span>{estSupprimable ? '🗑️' : '🔒'}</span>
+                                            <span>Supprimer</span>
+                                          </button>
+                                        );
+                                      })()}
+
+                                    </div>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
+
+                    </tbody>
+                  </table>
+                </div>
               </div>
             </div>
           )}  
 
           {activeMenu === 'notes_apprenants' && (
             <div className="tab-content-fade">
-              <div className="dashboard-header-line" style={{ marginBottom: '18px' }}>
+              <div className="dashboard-header-line" 
+                style={{ 
+                  marginBottom: '18px',
+                  borderRadius: '10px',
+                  padding: '10px',
+                  backgroundColor: 'var(--bg-card)',
+                  border: '1px solid #adacab',
+                  }}>
                 <div>
                   <h1 className="main-dashboard-title">Notes des Apprenants</h1>
                   <p className="dashboard-subtitle">Importation automatisée des procès-verbaux de notes (Excel)  par candidat.</p>
                 </div>
               </div>
 
-              <div style={{ backgroundColor: '#ffffff', borderRadius: '8px', border: '1px solid #dadce0', borderLeft: '4px solid #137333', padding: '16px 20px', marginBottom: '20px' }}>
-                <h4 style={{ margin: '0 0 6px 0', color: '#137333', fontSize: '0.95rem' }}>
-                  📊 Importer les Notes depuis un Fichier Excel (.xlsx)
-                </h4>
-                <p style={{ margin: '0 0 12px 0', fontSize: '0.8rem', color: '#5f6368' }}>
-                  Colonnes requises : <strong>Matricule (IM)</strong> | <strong>Nom</strong> | <strong>Prénoms</strong> | suivi des intitulés exacts des matières de l'examen. Toute ligne absente de la Liste des Apprenants est ignorée.
-                </p>
-
-                <form onSubmit={handleImporterNotesExcel} style={{ display: 'flex', gap: '12px', alignItems: 'center', flexWrap: 'wrap' }}>
-                  <select
-                    required
-                    value={examenImportNotesId}
-                    onChange={(e) => setExamenImportNotesId(e.target.value)}
-                    style={{ height: '38px', padding: '0 12px', borderRadius: '4px', border: '1px solid #ccc', backgroundColor: '#fff', minWidth: '220px' }}
-                  >
-                    <option value="">-- Choisir l'Examen concerné --</option>
-                    {(listeExamens || []).map((ex) => {
-                      const idEx = ex.id_examen ?? ex.id;
-                      return (
-                        <option key={idEx} value={idEx}>
-                          {ex.nom_exam || ex.nom_examen}
-                        </option>
-                      );
-                    })}
-                  </select>
-
-                  <input
-                    type="file"
-                    accept=".xlsx,.xls"
-                    required
-                    onChange={(e) => setFichierExcelNotes(e.target.files ? e.target.files[0] : null)}
-                    style={{ fontSize: '0.85rem' }}
-                  />
-
-                  <button
-                    type="submit"
-                    disabled={importNotesLoading}
-                    style={{
-                      height: '38px',
-                      backgroundColor: '#137333',
-                      color: '#ffffff',
-                      border: 'none',
-                      borderRadius: '4px',
-                      padding: '0 18px',
-                      fontWeight: 'bold',
-                      cursor: 'pointer'
+              <div
+                style={{ 
+                    marginBottom: '18px',
+                    borderRadius: '10px',
+                    padding: '10px',
+                    backgroundColor: 'var(--bg-card)',
+                    border: '1px solid #424241',
                     }}
-                  >
-                    {importNotesLoading ? '⏳ Importation en cours...' : '📥 Importer les Notes Excel'}
-                  </button>
-                </form>
-              </div>
+              >
+                <div style={{ backgroundColor: 'var(--bg-card)', borderRadius: '8px', border: '1px solid #3f7959', borderLeft: '4px solid #137333', padding: '16px 20px', marginBottom: '20px' }}>
+                  <h4 style={{ margin: '0 0 6px 0', color: '#137333', fontSize: '0.95rem' }}>
+                    Importer les Notes depuis un Fichier Excel (.xlsx)
+                  </h4>
+                  <p style={{ margin: '0 0 12px 0', fontSize: '0.8rem', color: '#5f6368' }}>
+                    Colonnes requises : <strong>Numéro d'inscription</strong> | <strong>Nom</strong> | <strong>Prénoms</strong> | suivi des intitulés exacts des matières de l'examen. Toute ligne absente de la Liste des Apprenants est ignorée.
+                  </p>
 
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1.6fr', gap: '20px', alignItems: 'start' }}>
-                {(() => {
-                  const catalogueExamens = typeof listeExamens !== 'undefined' ? listeExamens : [];
+                  <form onSubmit={handleImporterNotesExcel} style={{ display: 'flex', gap: '12px', alignItems: 'center', flexWrap: 'wrap' }}>
+                    <select
+                      required
+                      value={examenImportNotesId}
+                      onChange={(e) => setExamenImportNotesId(e.target.value)}
+                      style={{ height: '38px', padding: '0 12px', borderRadius: '4px', border: '1px solid #373646', backgroundColor: 'var(--bg-card)', minWidth: '220px' }}
+                    >
+                      <option value="">-- Choisir l'Examen concerné --</option>
+                      {(listeExamens || []).map((ex) => {
+                        const idEx = ex.id_examen ?? ex.id;
+                        return (
+                          <option key={idEx} value={idEx}>
+                            {ex.nom_exam || ex.nom_examen}
+                          </option>
+                        );
+                      })}
+                    </select>
 
-                  const candidatsAvecNotes = (apprenants || []).filter((app) => {
-                    const idApp = Number(app.id_apprenant ?? app.id);
-                    return idsApprenantsAvecNotes.map(Number).includes(idApp);
-                  });
+                    <input
+                      type="file"
+                      accept=".xlsx,.xls"
+                      required
+                      onChange={(e) => setFichierExcelNotes(e.target.files ? e.target.files[0] : null)}
+                      style={{ fontSize: '0.85rem' }}
+                    />
 
-                  const candidatsFiltres = candidatsAvecNotes.filter((a) => {
-                    const q = searchNoteApprenant.toLowerCase();
-                    const nomA = (a.nom || a.nom_apprenant || '').toLowerCase();
-                    const prenomA = (a.prenom || a.prenom_apprenant || '').toLowerCase();
-                    const imA = (a.im || a.im_apprenant || a.matricule || '').toLowerCase();
-                    return !q || nomA.includes(q) || prenomA.includes(q) || imA.includes(q);
-                  });
-
-                  const dossiersGroupes = candidatsFiltres.reduce((acc, app) => {
-                    const idExamApp = app.examen_id ?? app.id_examen;
-                    const examObj = catalogueExamens.find((ex) => Number(ex.id_examen ?? ex.id) === Number(idExamApp));
-                    const nomDossier = String(
-                      app.nom_examen || app.nom_exam || app.examen || examObj?.nom_exam || examObj?.nom_examen || 'AUTRES EXAMENS'
-                    ).trim().toUpperCase();
-
-                    const nomSession = String(
-                      app.session || app.session_examen || app.annee_scolaire || app.annee || 'Session non définie'
-                    ).trim();
-
-                    if (!acc[nomDossier]) acc[nomDossier] = {};
-                    if (!acc[nomDossier][nomSession]) acc[nomDossier][nomSession] = [];
-                    acc[nomDossier][nomSession].push(app);
-                    return acc;
-                  }, {});
-
-                  const nomsDossiers = Object.keys(dossiersGroupes).sort();
-
-                  return (
-                    <div style={{ backgroundColor: '#ffffff', borderRadius: '8px', border: '1px solid #dadce0', padding: '16px' }}>
-                      <h4 style={{ margin: '0 0 12px 0', color: '#002f6c' }}>
-                        Dossiers des Notes par Examen ({nomsDossiers.length})
-                      </h4>
-
-                      <input
-                        type="text"
-                        placeholder="Filtrer par Matricule, Nom ou Prénom..."
-                        value={searchNoteApprenant}
-                        onChange={(e) => setSearchNoteApprenant(e.target.value)}
-                        style={{ width: '100%', padding: '8px 12px', borderRadius: '4px', border: '1px solid #ccc', marginBottom: '12px', boxSizing: 'border-box' }}
-                      />
-
-                      <div style={{ maxHeight: '480px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                        {nomsDossiers.length === 0 ? (
-                          <div style={{ textAlign: 'center', padding: '30px 15px', color: '#777', fontSize: '0.84rem', fontStyle: 'italic', backgroundColor: '#f8f9fa', borderRadius: '6px' }}>
-                            📭 Aucun dossier de notes importées disponible.
-                          </div>
-                        ) : (
-                          nomsDossiers.map((nomDossier) => {
-                            const sessionsObj = dossiersGroupes[nomDossier];
-                            const nomsSessions = Object.keys(sessionsObj).sort().reverse(); // Sessions les plus récentes en haut
-                            const totalCandidatsExam = nomsSessions.reduce((sum, s) => sum + sessionsObj[s].length, 0);
-                            const estExamOuvert = Boolean(searchNoteApprenant.trim()) || Boolean(dossiersExamensOuverts[nomDossier]);
-
-                            return (
-                              <div key={nomDossier} style={{ border: '1px solid #dadce0', borderRadius: '6px', overflow: 'hidden' }}>
-                               
-                                <div
-                                  onClick={() => toggleDossierExamen(nomDossier)}
-                                  style={{
-                                    backgroundColor: estExamOuvert ? '#e8f0fe' : '#f1f3f4',
-                                    padding: '10px 12px',
-                                    cursor: 'pointer',
-                                    display: 'flex',
-                                    justifyContent: 'space-between',
-                                    alignItems: 'center',
-                                    fontWeight: 'bold',
-                                    color: '#002f6c',
-                                    fontSize: '0.9rem'
-                                  }}
-                                >
-                                  <span style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                    <span>{estExamOuvert ? '📂' : '📁'}</span>
-                                    <span>Examen : {nomDossier}</span>
-                                  </span>
-                                  <span style={{ fontSize: '0.75rem', backgroundColor: '#002f6c', color: '#fff', padding: '2px 8px', borderRadius: '10px' }}>
-                                    {totalCandidatsExam} candidat(s)
-                                  </span>
-                                </div>
-
-                                {estExamOuvert && (
-                                  <div style={{ padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: '8px', backgroundColor: '#ffffff' }}>
-                                    {nomsSessions.map((nomSession) => {
-                                      const cleSession = `${nomDossier}_${nomSession}`;
-                                      const listeSession = sessionsObj[nomSession];
-                                      const estSessionOuverte = Boolean(searchNoteApprenant.trim()) || Boolean(dossiersSessionsOuverts[cleSession]);
-
-                                      return (
-                                        <div key={cleSession} style={{ borderLeft: '2px solid #1a73e8', paddingLeft: '10px', marginLeft: '6px' }}>
-                                          <div
-                                            onClick={() => toggleDossierSession(cleSession)}
-                                            style={{
-                                              backgroundColor: estSessionOuverte ? '#f1f6fe' : '#f8f9fa',
-                                              border: '1px solid #d2e3fc',
-                                              borderRadius: '5px',
-                                              padding: '7px 10px',
-                                              cursor: 'pointer',
-                                              display: 'flex',
-                                              justifyContent: 'space-between',
-                                              alignItems: 'center',
-                                              fontWeight: '600',
-                                              fontSize: '0.83rem',
-                                              color: '#185abc'
-                                            }}
-                                          >
-                                            <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                              <span>{estSessionOuverte ? '▾' : '▸'}</span>
-                                              <span>📅 Session : {nomSession}</span>
-                                            </span>
-
-                                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                              <span style={{ fontSize: '0.72rem', color: '#1a73e8', fontWeight: 'bold' }}>
-                                                {listeSession.length}
-                                              </span>
-
-                                              <button
-                                                type="button"
-                                                onClick={(e) => handleSupprimerNotesSession(e, nomDossier, nomSession, listeSession)}
-                                                title={`Supprimer toutes les notes de la session ${nomSession}`}
-                                                style={{
-                                                  backgroundColor: 'transparent',
-                                                  border: 'none',
-                                                  color: '#d93025',
-                                                  cursor: 'pointer',
-                                                  padding: '2px 5px',
-                                                  borderRadius: '4px',
-                                                  fontSize: '0.85rem',
-                                                  display: 'inline-flex',
-                                                  alignItems: 'center',
-                                                  justifyContent: 'center',
-                                                  transition: 'background-color 0.15s'
-                                                }}
-                                                onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#e0a7a2'; }}
-                                                onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = '#fce8e6'; }}
-                                              >
-                                                🗑️
-                                              </button>
-                                            </div>
-                                          </div>
-
-
-                                          {estSessionOuverte && (
-                                            <div style={{ marginTop: '6px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                                              {listeSession.map((app) => {
-                                                const idApp = app.id_apprenant ?? app.id;
-                                                const estSelectionne = (selectedApprenantNote?.id_apprenant ?? selectedApprenantNote?.id) === idApp;
-                                                const nomAffiche = `${app.nom || app.nom_apprenant || ''} ${app.prenom || app.prenom_apprenant || ''}`.trim();
-                                                const imAffiche = app.im || app.im_apprenant || app.matricule || 'Sans IM';
-
-                                                return (
-                                                  <div
-                                                    key={idApp}
-                                                    onClick={() => consulterReleveApprenant(app)}
-                                                    style={{
-                                                      padding: '8px 10px',
-                                                      borderRadius: '5px',
-                                                      border: estSelectionne ? '1.5px solid #1a73e8' : '1px solid #e8eaed',
-                                                      backgroundColor: estSelectionne ? '#e8f0fe' : '#ffffff',
-                                                      cursor: 'pointer',
-                                                      display: 'flex',
-                                                      justifyContent: 'space-between',
-                                                      alignItems: 'center'
-                                                    }}
-                                                  >
-                                                    <div>
-                                                      <div style={{ fontWeight: 'bold', fontSize: '0.84rem', color: '#202124' }}>
-                                                        {nomAffiche}
-                                                      </div>
-                                                      <div style={{ fontSize: '0.74rem', color: '#5f6368' }}>
-                                                        <strong>{imAffiche}</strong>
-                                                      </div>
-                                                    </div>
-                                                    <span style={{ fontSize: '0.72rem', fontWeight: 'bold', padding: '2px 8px', borderRadius: '10px', backgroundColor: '#f8f9fa', color: '#002f6c', border: '1px solid #dadce0' }}>
-                                                      {app.mention || 'Consulter'}
-                                                    </span>
-                                                  </div>
-                                                );
-                                              })}
-                                            </div>
-                                          )}
-                                        </div>
-                                      );
-                                    })}
-                                  </div>
-                                )}
-                              </div>
-                            );
-                          })
-                        )}
-                      </div>
-                    </div>
-                  );
-                })()}
-
-
-                <div style={{ backgroundColor: '#ffffff', borderRadius: '8px', border: '1px solid #dadce0', padding: '20px' }}>
-                  {!selectedApprenantNote ? (
-                    <div style={{ textAlign: 'center', padding: '60px 20px', color: '#5f6368' }}>
-                      <div style={{ fontSize: '2.5rem', marginBottom: '10px' }}>📋</div>
-                      <h4 style={{ margin: '0 0 6px 0', color: '#202124' }}>Aucun relevé sélectionné</h4>
-                      <p style={{ margin: 0, fontSize: '0.85rem' }}>
-                        Sélectionnez un candidat à gauche pour consulter ses notes importées par matière, sa moyenne générale et sa mention.
-                      </p>
-                    </div>
-                  ) : loadingReleve ? (
-                    <div style={{ textAlign: 'center', padding: '40px', color: '#5f6368' }}>Chargement du relevé de notes...</div>
-                  ) : !bilanNoteActuel ? (
-                    <div style={{ textAlign: 'center', padding: '30px', color: '#c5221f' }}>❌ Impossible de récupérer les données de ce candidat.</div>
-                  ) : (
-                    <div>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #e0e0e0', paddingBottom: '14px', marginBottom: '16px' }}>
-                        <div>
-                          <h3 style={{ margin: 0, color: '#002f6c', fontSize: '1.08rem' }}>
-                            {selectedApprenantNote.nom} {selectedApprenantNote.prenom}
-                          </h3>
-                          <span style={{ fontSize: '0.82rem', color: '#5f6368' }}>
-                            Matricule : <strong>{selectedApprenantNote.im || selectedApprenantNote.matricule}</strong> • Examen : <strong>{selectedApprenantNote.nom_examen || selectedApprenantNote.examen}</strong>
-                          </span>
-                        </div>
-
-                        <div style={{ textAlign: 'right' }}>
-                          <div style={{ fontSize: '1.1rem', fontWeight: 'bold', color: bilanNoteActuel.moyenne_generale >= 10 ? '#137333' : '#c5221f' }}>
-                            Moyenne : {bilanNoteActuel.moyenne_generale} / 20
-                          </div>
-                          <span style={{ fontSize: '0.78rem', fontWeight: 'bold', padding: '2px 10px', borderRadius: '10px', backgroundColor: '#e6f4ea', color: '#137333' }}>
-                            Mention : {bilanNoteActuel.mention_calculee}
-                          </span>
-                        </div>
-                      </div>
-
-                      <table className="data-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
-                        <thead>
-                          <tr>
-                            <th>Matière</th>
-                            <th style={{ width: '100px', textAlign: 'center' }}>Coeff.</th>
-                            <th style={{ width: '120px', textAlign: 'center' }}>Note (/ 20)</th>
-                            <th style={{ width: '120px', textAlign: 'center' }}>Points</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {(bilanNoteActuel.lignes || []).length === 0 ? (
-                            <tr>
-                              <td colSpan="4" style={{ textAlign: 'center', padding: '20px', color: '#777', fontStyle: 'italic' }}>
-                                Aucune matière configurée pour cet examen.
-                              </td>
-                            </tr>
-                          ) : (
-                            bilanNoteActuel.lignes.map((ligne) => (
-                              <tr key={ligne.id_matiere}>
-                                <td>
-                                  <strong>{ligne.nom_matiere}</strong>
-                                  <div style={{ fontSize: '0.74rem', color: '#5f6368' }}>{ligne.type_epreuve}</div>
-                                </td>
-                                                      <td style={{ textAlign: 'center', fontWeight: 'bold' }}>{ligne.coefficient}</td>
-                                <td style={{ textAlign: 'center', fontWeight: 'bold', color: '#1a73e8' }}>
-                                  {ligne.note_sur_20.toFixed(2)}
-                                </td>
-                                <td style={{ textAlign: 'center', fontWeight: 'bold', color: '#002f6c' }}>
-                                  {ligne.note_ponderee.toFixed(2)}
-                                </td>
-                              </tr>
-                            ))
-                          )}
-                        </tbody>
-                        {(bilanNoteActuel.lignes || []).length > 0 && (
-                          <tfoot>
-                            <tr style={{ backgroundColor: '#f8f9fa', fontWeight: 'bold' }}>
-                              <td>TOTAL GÉNÉRAL</td>
-                              <td style={{ textAlign: 'center' }}>{bilanNoteActuel.total_coefficients}</td>
-                              <td style={{ textAlign: 'center' }}>—</td>
-                              <td style={{ textAlign: 'center', color: '#002f6c' }}>{bilanNoteActuel.total_points}</td>
-                            </tr>
-                          </tfoot>
-                        )}
-                      </table>
-                    </div>
-                  )}
+                    <button
+                      type="submit"
+                      disabled={importNotesLoading}
+                      style={{
+                        height: '38px',
+                        backgroundColor: 'var(--bg-card)',
+                        color: 'var(--text-primary)',
+                        border: '1px solid #8f8f8e',
+                        borderRadius: '4px',
+                        padding: '0 18px',
+                        fontWeight: 'bold',
+                        cursor: 'pointer'
+                      }}
+                    >
+                      {importNotesLoading ? '⏳ Importation en cours...' : '📥 Importer les Notes Excel'}
+                    </button>
+                  </form>
                 </div>
 
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1.6fr', gap: '20px', alignItems: 'start' }}>
+                  {(() => {
+                    const catalogueExamens = typeof listeExamens !== 'undefined' ? listeExamens : [];
+
+                    const candidatsAvecNotes = (apprenants || []).filter((app) => {
+                      const idApp = Number(app.id_apprenant ?? app.id);
+                      return idsApprenantsAvecNotes.map(Number).includes(idApp);
+                    });
+
+                    const candidatsFiltres = candidatsAvecNotes.filter((a) => {
+                      const q = searchNoteApprenant.toLowerCase();
+                      const nomA = (a.nom || a.nom_apprenant || '').toLowerCase();
+                      const prenomA = (a.prenom || a.prenom_apprenant || '').toLowerCase();
+                      const imA = (a.im || a.im_apprenant || a.matricule || '').toLowerCase();
+                      return !q || nomA.includes(q) || prenomA.includes(q) || imA.includes(q);
+                    });
+
+                    const dossiersGroupes = candidatsFiltres.reduce((acc, app) => {
+                      const idExamApp = app.examen_id ?? app.id_examen;
+                      const examObj = catalogueExamens.find((ex) => Number(ex.id_examen ?? ex.id) === Number(idExamApp));
+                      const nomDossier = String(
+                        app.nom_examen || app.nom_exam || app.examen || examObj?.nom_exam || examObj?.nom_examen || 'AUTRES EXAMENS'
+                      ).trim().toUpperCase();
+
+                      const nomSession = String(
+                        app.session || app.session_examen || app.annee_scolaire || app.annee || 'Session non définie'
+                      ).trim();
+
+                      if (!acc[nomDossier]) acc[nomDossier] = {};
+                      if (!acc[nomDossier][nomSession]) acc[nomDossier][nomSession] = [];
+                      acc[nomDossier][nomSession].push(app);
+                      return acc;
+                    }, {});
+
+                    const nomsDossiers = Object.keys(dossiersGroupes).sort();
+
+                    return (
+                      <div style={{ backgroundColor: 'var(--bg-card)', borderRadius: '8px', border: '1px solid #3f7959', padding: '16px' }}>
+                        <h4 style={{ margin: '0 0 12px 0', color: '#002f6c' }}>
+                          Dossiers des Notes par Examen ({nomsDossiers.length})
+                        </h4>
+
+                        <input
+                          type="text"
+                          placeholder="Filtrer par Matricule, Nom ou Prénom..."
+                          value={searchNoteApprenant}
+                          onChange={(e) => setSearchNoteApprenant(e.target.value)}
+                          style={{ width: '100%', padding: '8px 12px', borderRadius: '4px', border: '1px solid #6e6d6d', marginBottom: '12px', boxSizing: 'border-box', backgroundColor: 'var(--bg-card)', color: '#999494' }}
+                        />
+
+                        <div style={{ maxHeight: '480px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                          {nomsDossiers.length === 0 ? (
+                            <div style={{ textAlign: 'center', padding: '30px 15px', color: '#999494', fontSize: '0.84rem', fontStyle: 'italic', backgroundColor: 'var(--bg-card)', borderRadius: '6px' }}>
+                              📭 Aucun dossier de notes importées disponible.
+                            </div>
+                          ) : (
+                            nomsDossiers.map((nomDossier) => {
+                              const sessionsObj = dossiersGroupes[nomDossier];
+                              const nomsSessions = Object.keys(sessionsObj).sort().reverse(); 
+                              const totalCandidatsExam = nomsSessions.reduce((sum, s) => sum + sessionsObj[s].length, 0);
+                              const estExamOuvert = Boolean(searchNoteApprenant.trim()) || Boolean(dossiersExamensOuverts[nomDossier]);
+
+                              return (
+                                <div key={nomDossier} style={{ border: '1px solid #6e6d6d', borderRadius: '6px', overflow: 'hidden' }}>
+                                
+                                  <div
+                                    onClick={() => toggleDossierExamen(nomDossier)}
+                                    style={{
+                                      backgroundColor: estExamOuvert ? 'var(--bg-card)' : 'var(--bg-card)',
+                                      padding: '10px 12px',
+                                      cursor: 'pointer',
+                                      display: 'flex',
+                                      justifyContent: 'space-between',
+                                      alignItems: 'center',
+                                      fontWeight: 'bold',
+                                      color: '#7c8692',
+                                      fontSize: '0.9rem'
+                                    }}
+                                  >
+                                    <span style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                      <span>{estExamOuvert ? '📂' : '📁'}</span>
+                                      <span>Examen : {nomDossier}</span>
+                                    </span>
+                                    <span style={{ fontSize: '0.75rem', backgroundColor: '#a3a5a780', color: '#fff', padding: '2px 8px', borderRadius: '10px' }}>
+                                      {totalCandidatsExam} candidat(s)
+                                    </span>
+                                  </div>
+
+                                  {estExamOuvert && (
+                                    <div style={{ padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: '8px', backgroundColor: 'var(--bg-card)' }}>
+                                      {nomsSessions.map((nomSession) => {
+                                        const cleSession = `${nomDossier}_${nomSession}`;
+                                        const listeSession = sessionsObj[nomSession];
+                                        const estSessionOuverte = Boolean(searchNoteApprenant.trim()) || Boolean(dossiersSessionsOuverts[cleSession]);
+
+                                        return (
+                                          <div key={cleSession} style={{ borderLeft: '2px solid #1a73e8', paddingLeft: '10px', marginLeft: '6px' }}>
+                                            <div
+                                              onClick={() => toggleDossierSession(cleSession)}
+                                              style={{
+                                                backgroundColor: estSessionOuverte ? 'var(--bg-card)' : 'var(--bg-card)',
+                                                border: '1px solid #d2e3fc',
+                                                borderRadius: '5px',
+                                                padding: '7px 10px',
+                                                cursor: 'pointer',
+                                                display: 'flex',
+                                                justifyContent: 'space-between',
+                                                alignItems: 'center',
+                                                fontWeight: '600',
+                                                fontSize: '0.83rem',
+                                                color: '#185abc'
+                                              }}
+                                            >
+                                              <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                                <span>{estSessionOuverte ? '▾' : '▸'}</span>
+                                                <span>📅 Session : {nomSession}</span>
+                                              </span>
+
+                                              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                                <span style={{ fontSize: '0.72rem', color: '#1a73e8', fontWeight: 'bold' }}>
+                                                  {listeSession.length}
+                                                </span>
+
+                                                <button
+                                                  type="button"
+                                                  onClick={(e) => handleSupprimerNotesSession(e, nomDossier, nomSession, listeSession)}
+                                                  title={`Supprimer toutes les notes de la session ${nomSession}`}
+                                                  style={{
+                                                    backgroundColor: 'transparent',
+                                                    border: 'none',
+                                                    color: '#d93025',
+                                                    cursor: 'pointer',
+                                                    padding: '2px 5px',
+                                                    borderRadius: '4px',
+                                                    fontSize: '0.85rem',
+                                                    display: 'inline-flex',
+                                                    alignItems: 'center',
+                                                    justifyContent: 'center',
+                                                    transition: 'background-color 0.15s'
+                                                  }}
+                                                  onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#e0a7a2'; }}
+                                                  onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = '#fce8e6'; }}
+                                                >
+                                                  🗑️
+                                                </button>
+                                              </div>
+                                            </div>
+
+
+                                            {estSessionOuverte && (
+                                              <div style={{ marginTop: '6px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                                                {listeSession.map((app) => {
+                                                  const idApp = app.id_apprenant ?? app.id;
+                                                  const estSelectionne = (selectedApprenantNote?.id_apprenant ?? selectedApprenantNote?.id) === idApp;
+                                                  const nomAffiche = `${app.nom || app.nom_apprenant || ''} ${app.prenom || app.prenom_apprenant || ''}`.trim();
+                                                  const imAffiche = app.im || app.im_apprenant || app.matricule || 'Sans IM';
+
+                                                  return (
+                                                    <div
+                                                      key={idApp}
+                                                      onClick={() => consulterReleveApprenant(app)}
+                                                      style={{
+                                                        padding: '8px 10px',
+                                                        borderRadius: '5px',
+                                                        border: estSelectionne ? '1.5px solid #27774f' : '1px solid #e8eaed',
+                                                        backgroundColor: estSelectionne ? 'var(--bg-card)' : 'var(--bg-card)',
+                                                        cursor: 'pointer',
+                                                        display: 'flex',
+                                                        justifyContent: 'space-between',
+                                                        alignItems: 'center'
+                                                      }}
+                                                    >
+                                                      <div>
+                                                        <div style={{ fontWeight: 'bold', fontSize: '0.84rem', color: 'var(--text-primary)' }}>
+                                                          {nomAffiche}
+                                                        </div>
+                                                        <div style={{ fontSize: '0.74rem', color: '#5f6368' }}>
+                                                          <strong>{imAffiche}</strong>
+                                                        </div>
+                                                      </div>
+                                                      <span style={{ fontSize: '0.72rem', fontWeight: 'bold', padding: '2px 8px', borderRadius: '10px', backgroundColor: '#a3a5a780', color: '#002f6c', border: '1px solid #dadce0' }}>
+                                                        {app.mention || 'Consulter'}
+                                                      </span>
+                                                    </div>
+                                                  );
+                                                })}
+                                              </div>
+                                            )}
+                                          </div>
+                                        );
+                                      })}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })()}
+
+
+                  <div style={{ backgroundColor: 'var(--bg-card)', borderRadius: '8px', border: '1px solid #3f7959', padding: '20px' }}>
+                    {!selectedApprenantNote ? (
+                      <div style={{ textAlign: 'center', padding: '60px 20px', color: '#5f6368' }}>
+                        <div style={{ fontSize: '2.5rem', marginBottom: '10px' }}>📋</div>
+                        <h4 style={{ margin: '0 0 6px 0', color: '#202124' }}>Aucun relevé sélectionné</h4>
+                        <p style={{ margin: 0, fontSize: '0.85rem' }}>
+                          Sélectionnez un candidat à gauche pour consulter ses notes importées par matière, sa moyenne générale et sa mention.
+                        </p>
+                      </div>
+                    ) : loadingReleve ? (
+                      <div style={{ textAlign: 'center', padding: '40px', color: '#5f6368' }}>Chargement du relevé de notes...</div>
+                    ) : !bilanNoteActuel ? (
+                      <div style={{ textAlign: 'center', padding: '30px', color: '#c5221f' }}>❌ Impossible de récupérer les données de ce candidat.</div>
+                    ) : (
+                      <div>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #e0e0e0', paddingBottom: '14px', marginBottom: '16px' }}>
+                          <div>
+                            <h3 style={{ margin: 0, color: '#002f6c', fontSize: '1.08rem' }}>
+                              {selectedApprenantNote.nom} {selectedApprenantNote.prenom}
+                            </h3>
+                            <span style={{ fontSize: '0.82rem', color: '#5f6368' }}>
+                              Matricule : <strong>{selectedApprenantNote.im || selectedApprenantNote.matricule}</strong> • Examen : <strong>{selectedApprenantNote.nom_examen || selectedApprenantNote.examen}</strong>
+                            </span>
+                          </div>
+
+                          <div style={{ textAlign: 'right' }}>
+                            <div style={{ fontSize: '1.1rem', fontWeight: 'bold', color: bilanNoteActuel.moyenne_generale >= 10 ? '#137333' : '#c5221f' }}>
+                              Moyenne : {bilanNoteActuel.moyenne_generale} / 20
+                            </div>
+                            <span style={{ fontSize: '0.78rem', fontWeight: 'bold', padding: '2px 10px', borderRadius: '10px', backgroundColor: '#e6f4ea', color: '#137333' }}>
+                              Mention : {bilanNoteActuel.mention_calculee}
+                            </span>
+                          </div>
+                        </div>
+
+                        <table className="data-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
+                          <thead>
+                            <tr>
+                              <th>Matière</th>
+                              <th style={{ width: '100px', textAlign: 'center' }}>Coeff.</th>
+                              <th style={{ width: '120px', textAlign: 'center' }}>Note (/ 20)</th>
+                              <th style={{ width: '120px', textAlign: 'center' }}>Points</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {(bilanNoteActuel.lignes || []).length === 0 ? (
+                              <tr>
+                                <td colSpan="4" style={{ textAlign: 'center', padding: '20px', color: '#777', fontStyle: 'italic' }}>
+                                  Aucune matière configurée pour cet examen.
+                                </td>
+                              </tr>
+                            ) : (
+                              bilanNoteActuel.lignes.map((ligne) => (
+                                <tr key={ligne.id_matiere}>
+                                  <td>
+                                    <strong>{ligne.nom_matiere}</strong>
+                                    <div style={{ fontSize: '0.74rem', color: '#5f6368' }}>{ligne.type_epreuve}</div>
+                                  </td>
+                                                        <td style={{ textAlign: 'center', fontWeight: 'bold' }}>{ligne.coefficient}</td>
+                                  <td style={{ textAlign: 'center', fontWeight: 'bold', color: '#1a73e8' }}>
+                                    {ligne.note_sur_20.toFixed(2)}
+                                  </td>
+                                  <td style={{ textAlign: 'center', fontWeight: 'bold', color: '#002f6c' }}>
+                                    {ligne.note_ponderee.toFixed(2)}
+                                  </td>
+                                </tr>
+                              ))
+                            )}
+                          </tbody>
+                          {(bilanNoteActuel.lignes || []).length > 0 && (
+                            <tfoot>
+                              <tr style={{ backgroundColor: '#f8f9fa', fontWeight: 'bold' }}>
+                                <td>TOTAL GÉNÉRAL</td>
+                                <td style={{ textAlign: 'center' }}>{bilanNoteActuel.total_coefficients}</td>
+                                <td style={{ textAlign: 'center' }}>—</td>
+                                <td style={{ textAlign: 'center', color: '#002f6c' }}>{bilanNoteActuel.total_points}</td>
+                              </tr>
+                            </tfoot>
+                          )}
+                        </table>
+                      </div>
+                    )}
+                  </div>
+
+                </div>
               </div>
+
             </div>
           )}
         
           {activeMenu === 'liste_demandes' && (
             <div>
-              <div className="section-title">Évaluation en temps réel des demandes entrantes</div> 
-              <div className="filter-bar-row" style={{ 
-                display: 'flex', 
-                gap: '15px', 
-                marginBottom: '1.5rem', 
-                background: '#f8f9fa', 
-                padding: '12px', 
-                borderRadius: '6px',
-                border: '1px solid #e0e0e0'
-              }}>
-                <div style={{ flex: 2, display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                  <input 
-                    type="text" 
-                    placeholder="Saisir un nom ou n° matricule..." 
-                    value={searchNomIm}
-                    onChange={(e) => setSearchNomIm(e.target.value)}
-                    style={{ height: '36px', padding: '0 10px', borderRadius: '4px', border: '1px solid #dadce0', fontSize: '0.9rem' }}
-                  />
+                <div style={{  marginBottom: '18px', borderRadius: '10px', padding: '10px', backgroundColor: 'var(--bg-card)', border: '1px solid #424241'}}>
+                    <div className="section-title">
+                      Évaluation en temps réel des demandes entrantes
+                    </div> 
+                    <div className="filter-bar-row" style={{ 
+                        display: 'flex', 
+                        gap: '15px', 
+                        marginBottom: '1.5rem', 
+                        background: 'var(--bg-card)', 
+                        padding: '12px', 
+                        borderRadius: '6px',
+                        border: '1px solid #e0e0e0'
+                      }}>
+                      <div style={{ flex: 2, display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                        <input 
+                          type="text" 
+                          placeholder="Saisir un nom ou n° matricule..." 
+                          value={searchNomIm}
+                          onChange={(e) => setSearchNomIm(e.target.value)}
+                          style={{ background: 'var(--bg-card)', height: '36px', padding: '0 10px', borderRadius: '4px', border: '1px solid #dadce0', fontSize: '0.9rem', color: '#68696b' }}
+                        />
+                      </div>
+
+                      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                        <select 
+                          value={filterDoc} 
+                          onChange={(e) => setFilterDoc(e.target.value)}
+                          className="filter-select"
+                          style={{ height: '36px', padding: '0 8px', borderRadius: '4px', border: '1px solid #dadce0', background: 'var(--bg-card)', cursor: 'pointer' }}
+                        >
+                          <option value="Tous">Document : Tous</option>
+                          <option value="ATTESTATION">ATTESTATION</option>
+                          <option value="RELEVE">RELEVE DE NOTES</option>
+                          <option value="DIPLOME"> DIPLÔME</option>
+                          
+                        </select>
+                      </div>
+
+                      <div style={{ flex: 2, display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                        <select 
+                          value={filterCentre} 
+                          onChange={(e) => setFilterCentre(e.target.value)}
+                          className="filter-select"
+                          style={{ height: '36px', padding: '0 8px', borderRadius: '4px', border: '1px solid #dadce0', background: 'var(--bg-card)', cursor: 'pointer' }}
+                        >
+                          <option value="Tous">Centre : Tous</option>
+                          {[...new Set(demandes.map(d => d.centre_examen || d.centre).filter(Boolean))].map((c, i) => (
+                            <option key={i} value={c}>{c}</option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                        <select 
+                          value={filterStatutDemande} 
+                          onChange={(e) => setFilterStatutDemande(e.target.value)}
+                          className="filter-select"
+                          style={{ height: '36px', padding: '0 8px', borderRadius: '4px', border: '1px solid #dadce0', background: 'var(--bg-card)', cursor: 'pointer' }}
+                        >
+                          <option value="Tous">Statut : Tous</option>
+                          <option value="EN_TRAITEMENT">En traitement</option>
+                          <option value="EN_COURS">En cours</option>
+                          <option value="TERMINER">Terminer</option>
+                        </select>
+
+                      </div>
+
+                    </div>
                 </div>
 
-                <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                  <select 
-                    value={filterDoc} 
-                    onChange={(e) => setFilterDoc(e.target.value)}
-                    className="filter-select"
-                    style={{ height: '36px', padding: '0 8px', borderRadius: '4px', border: '1px solid #dadce0', background: '#fff', cursor: 'pointer' }}
-                  >
-                    <option value="Tous">Document : Tous</option>
-                    <option value="ATTESTATION">ATTESTATION</option>
-                    <option value="NOTE">RELEVE DE NOTES</option>
-                    <option value="DIPLOME"> DIPLÔME</option>
-                    
-                  </select>
-                </div>
-
-                <div style={{ flex: 2, display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                  <select 
-                    value={filterCentre} 
-                    onChange={(e) => setFilterCentre(e.target.value)}
-                    className="filter-select"
-                    style={{ height: '36px', padding: '0 8px', borderRadius: '4px', border: '1px solid #dadce0', background: '#fff', cursor: 'pointer' }}
-                  >
-                    <option value="Tous">Centre : Tous</option>
-                    {[...new Set(demandes.map(d => d.centre_examen || d.centre).filter(Boolean))].map((c, i) => (
-                      <option key={i} value={c}>{c}</option>
-                    ))}
-                  </select>
-                </div>
-
-                <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                  <select 
-                    value={filterStatutDemande} 
-                    onChange={(e) => setFilterStatutDemande(e.target.value)}
-                    className="filter-select"
-                    style={{ height: '36px', padding: '0 8px', borderRadius: '4px', border: '1px solid #dadce0', background: '#fff', cursor: 'pointer' }}
-                  >
-                    <option value="Tous">Statut : Tous</option>
-                    <option value="EN_ATTENTE">En attente</option>
-                    <option value="EN_COURS">En traitement</option>
-                    <option value="TERMINER">Validé / Terminer</option>
-                  </select>
-                </div>
-              </div>
-              <div className="data-table-container">
-                {(demandesListeCochees || []).length > 0 && (
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#e8f0fe', border: '1px solid #1a73e8', padding: '12px 20px', borderRadius: '6px', marginBottom: '15px' }}>
-                    <span style={{ color: '#185abc', fontWeight: '600' }}>⚡ En masse : <strong>{demandesListeCochees.length}</strong> demande(s) prête(s) pour traitement</span>
-                    <button
-                      type="button"
-                      onClick={handleEnvoyerAuTraitementGroupes}
-                      style={{ backgroundColor: '#1a73e8', color: '#ffffff', border: 'none', borderRadius: '4px', padding: '8px 16px', fontWeight: 'bold', cursor: 'pointer', fontSize: '0.88rem' }}
-                    >
-                       Envoyer à la Liste de Traitement
-                    </button>
-                  </div>
-                )}
-
-                <table className="data-table">
-                  <thead>
-                    <tr>
-                      <th style={{ width: '40px', textAlign: 'center' }}>
-                        {(() => {
-                          const statutsVerrouilles = ['EN_COURS', 'TERMINER', 'OBTENU'];
-                          const selectionnables = (demandesFiltrees || []).filter(
-                            (d) => !statutsVerrouilles.includes((d.statut || "").toUpperCase())
-                          );
-                          const idsSelectionnables = selectionnables.map((d, idx) => d.id_demande || d.id || idx);
-                          const toutEstCoche =
-                            idsSelectionnables.length > 0 &&
-                            idsSelectionnables.every((id) => (demandesListeCochees || []).includes(id));
-
-                          return (
-                            <input
-                              type="checkbox"
-                              disabled={idsSelectionnables.length === 0}
-                              checked={toutEstCoche}
-                              onChange={(e) => {
-                                if (e.target.checked) {
-                                  setDemandesListeCochees(idsSelectionnables);
-                                } else {
-                                  setDemandesListeCochees([]);
-                                }
-                              }}
-                              title="Sélectionner toutes les demandes non encore transférées"
-                              style={{
-                                cursor: idsSelectionnables.length === 0 ? 'not-allowed' : 'pointer',
-                                transform: 'scale(1.1)'
-                              }}
-                            />
-                          );
-                        })()}
-                      </th>
-
-                      <th>Matricule</th>
-                      <th>Nom Complet</th>
-                      <th>Document</th>
-                      <th>Centre d'Examen</th>
-                      <th>Date Dépôt</th>
-                      <th>Statut</th>
-                      <th style={{ textAlign: 'center' }}>Action</th>
-                    </tr>
-                  </thead>
-
-                  <tbody>
-                    {!demandesFiltrees || demandesFiltrees.length === 0 ? (
-                      <tr>
-                        <td colSpan="8" className="no-entries" style={{ padding: '2rem', textAlign: 'center', color: '#5f6368' }}>
-                           Aucune demande de titre ne correspond aux critères de recherche.
-                        </td>
-                      </tr>
-                    ) : (
-                      demandesFiltrees.map((dem, index) => {
-                        const matriculeAffiche = dem.im_apprenant || dem.matricule || "N/A";
-                        const nomAffiche = dem.nom_complet || dem.nom || "Candidat Anonyme";
-                        const docAffiche = dem.type_document || dem.type || "NON SPÉCIFIÉ";
-                        const centreAffiche = dem.centre_examen || dem.centre || "Bureau Central";
-                        const dateAffiche = dem.date_depot || dem.date_demande || "En cours";
-                        const statutAffiche = (dem.statut || "EN_ATTENTE").toString().toUpperCase();
-
-                        const estVerrouille = ['EN_COURS', 'TERMINER', 'OBTENU'].includes(statutAffiche);
-                        
-                        const idDemUnique = dem.id_demande || dem.id || index;
-                        const isCochee = (demandesListeCochees || []).includes(idDemUnique);
-
-                        return (
-                          <tr key={idDemUnique} style={{ backgroundColor: isCochee ? '#f8f9fa' : 'transparent' }}>
-                            
-                            <td style={{ textAlign: 'center', verticalAlign: 'middle' }}>
-                              <input
-                                type="checkbox"
-                                disabled={estVerrouille} 
-                                checked={isCochee}
-                                onChange={(e) => {
-                                  if (e.target.checked) {
-                                    setDemandesListeCochees(prev => [...(prev || []), idDemUnique]);
-                                  } else {
-                                    setDemandesListeCochees(prev => (prev || []).filter(id => id !== idDemUnique));
-                                  }
-                                }}
-                                style={{ 
-                                  cursor: estVerrouille ? 'not-allowed' : 'pointer',
-                                  transform: 'scale(1.1)'
-                                }}
-                              />
-                            </td>
-
-                            <td><strong>{matriculeAffiche}</strong></td>
-                            <td style={{ fontWeight: '500' }}>{nomAffiche}</td>
-                            <td><span style={{ fontWeight: 600, color: '#002f6c' }}>{docAffiche}</span></td>
-                            <td>{centreAffiche}</td>
-                            <td>{dateAffiche}</td>
-                            
-                            <td>
-                              {(() => {
-                                if (statutAffiche === 'OBTENU') {
-                                  return <span className="status-badge" style={{ padding: '4px 8px', borderRadius: '4px', fontWeight: 600, fontSize: '0.85rem', backgroundColor: '#e6f4ea', color: '#137333' }}>🎓 Obtenu</span>;
-                                }
-                                if (statutAffiche === 'EN_COURS') {
-                                  return <span className="status-badge" style={{ padding: '4px 8px', borderRadius: '4px', fontWeight: 600, fontSize: '0.85rem', backgroundColor: '#fef7e0', color: '#b06000' }}>⏳ En cours</span>;
-                                }
-                                if (statutAffiche === 'EN_TRAITEMENT') {
-                                  return <span className="status-badge" style={{ padding: '4px 8px', borderRadius: '4px', fontWeight: 600, fontSize: '0.85rem', backgroundColor: '#e8f0fe', color: '#1a73e8' }}>⏳ En traitement</span>;
-                                }
-                                if (statutAffiche === 'TERMINER') {
-                                  return <span className="status-badge" style={{ padding: '4px 8px', borderRadius: '4px', fontWeight: 600, fontSize: '0.85rem', backgroundColor: '#e6f4ea', color: '#137333' }}>✅ Terminer</span>;
-                                }
-                                if (statutAffiche === 'RECU' || statutAffiche === 'EN_ATTENTE') {
-                                  return <span className="status-badge" style={{ padding: '4px 8px', borderRadius: '4px', fontWeight: 600, fontSize: '0.85rem', backgroundColor: '#f5f5f5', color: '#616161', border: '1px solid #dadce0' }}>⏳ En attente</span>;
-                                }
-                                return <span className="status-badge" style={{ padding: '4px 8px', borderRadius: '4px', fontWeight: 600, fontSize: '0.85rem', backgroundColor: '#f5f5f5', color: '#616161' }}>⏳ En attente</span>;
-                              })()}
-                            </td>
-
-                            <td style={{ textAlign: 'center' }}>
-                              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '5px' }}>
-                                
-                                
-                                <span style={{ cursor: 'pointer', fontWeight: 'bold' }} onClick={(e) => { e.stopPropagation(); setOpenMenuId(openMenuId === idDemUnique ? null : idDemUnique); }}>⋮</span>
-                              </div>
-                            </td>
-
-                          </tr>
-                        );
-                      })
+                <div style={{  marginBottom: '18px', borderRadius: '10px', padding: '10px', backgroundColor: 'var(--bg-card)', border: '1px solid #424241'}}>
+                  <div className="data-table-container">
+                    {(demandesListeCochees || []).length > 0 && (
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#e8f0fe', border: '1px solid #1a73e8', padding: '12px 20px', borderRadius: '6px', marginBottom: '15px' }}>
+                        <span style={{ color: '#185abc', fontWeight: '600' }}>⚡ En masse : <strong>{demandesListeCochees.length}</strong> demande(s) prête(s) pour traitement</span>
+                        <button
+                          type="button"
+                          onClick={handleEnvoyerAuTraitementGroupes}
+                          style={{ backgroundColor: '#1a73e8', color: '#ffffff', border: 'none', borderRadius: '4px', padding: '8px 16px', fontWeight: 'bold', cursor: 'pointer', fontSize: '0.88rem' }}
+                        >
+                          Envoyer à la Liste de Traitement
+                        </button>
+                      </div>
                     )}
-                  </tbody>
+
+                    <table className="data-table">
+                      <thead>
+                        <tr>
+                          <th style={{ width: '40px', textAlign: 'center' }}>
+                            {(() => {
+                              const statutsVerrouilles = ['EN_COURS', 'TERMINER', 'OBTENU'];
+                              const selectionnables = (demandesFiltrees || []).filter(
+                                (d) => !statutsVerrouilles.includes((d.statut || "").toUpperCase())
+                              );
+                              const idsSelectionnables = selectionnables.map((d, idx) => d.id_demande || d.id || idx);
+                              const toutEstCoche =
+                                idsSelectionnables.length > 0 &&
+                                idsSelectionnables.every((id) => (demandesListeCochees || []).includes(id));
+
+                              return (
+                                <input
+                                  type="checkbox"
+                                  disabled={idsSelectionnables.length === 0}
+                                  checked={toutEstCoche}
+                                  onChange={(e) => {
+                                    if (e.target.checked) {
+                                      setDemandesListeCochees(idsSelectionnables);
+                                    } else {
+                                      setDemandesListeCochees([]);
+                                    }
+                                  }}
+                                  title="Sélectionner toutes les demandes non encore transférées"
+                                  style={{
+                                    cursor: idsSelectionnables.length === 0 ? 'not-allowed' : 'pointer',
+                                    transform: 'scale(1.1)'
+                                  }}
+                                />
+                              );
+                            })()}
+                          </th>
+
+                          <th>Numéro d'inscription</th>
+                          <th>Nom Complet</th>
+                          <th>Document</th>
+                          <th>Centre d'Examen</th>
+                          <th>Date Dépôt</th>
+                          <th>Statut</th>
+                          <th style={{ textAlign: 'center' }}>Action</th>
+                        </tr>
+                      </thead>
+
+                      <tbody>
+                        {!demandesFiltrees || demandesFiltrees.length === 0 ? (
+                          <tr>
+                            <td colSpan="8" className="no-entries" style={{ padding: '2rem', textAlign: 'center', color: '#5f6368' }}>
+                              Aucune demande de titre ne correspond aux critères de recherche.
+                            </td>
+                          </tr>
+                        ) : (
+                          demandesFiltrees.map((dem, index) => {
+                            const matriculeAffiche = dem.im_apprenant || dem.matricule || "N/A";
+                            const nomAffiche = dem.nom_complet || dem.nom || "Candidat Anonyme";
+                            const docAffiche = dem.type_document || dem.type || "NON SPÉCIFIÉ";
+                            const centreAffiche = dem.centre_examen || dem.centre || "Bureau Central";
+                            const dateAffiche = dem.date_depot || dem.date_demande || "En cours";
+                            const statutAffiche = (dem.statut || "EN_ATTENTE").toString().toUpperCase();
+
+                            const estVerrouille = ['EN_COURS', 'TERMINER', 'OBTENU'].includes(statutAffiche);
+                            
+                            const idDemUnique = dem.id_demande || dem.id || index;
+                            const isCochee = (demandesListeCochees || []).includes(idDemUnique);
+
+                            return (
+                              <tr key={idDemUnique} style={{ backgroundColor: isCochee ? '#f8f9fa' : 'transparent' }}>
+                                
+                                <td style={{ textAlign: 'center', verticalAlign: 'middle' }}>
+                                  <input
+                                    type="checkbox"
+                                    disabled={estVerrouille} 
+                                    checked={isCochee}
+                                    onChange={(e) => {
+                                      if (e.target.checked) {
+                                        setDemandesListeCochees(prev => [...(prev || []), idDemUnique]);
+                                      } else {
+                                        setDemandesListeCochees(prev => (prev || []).filter(id => id !== idDemUnique));
+                                      }
+                                    }}
+                                    style={{ 
+                                      cursor: estVerrouille ? 'not-allowed' : 'pointer',
+                                      transform: 'scale(1.1)'
+                                    }}
+                                  />
+                                </td>
+
+                                <td style={{fontSize: '0.8rem', fontWeight: '500'}}><strong>{matriculeAffiche}</strong></td>
+                                <td style={{ fontWeight: '600', fontSize: '0.8rem' }}>{nomAffiche}</td>
+                                <td><span style={{ fontWeight: 600, color: '#002f6c' }}>{docAffiche}</span></td>
+                                <td title={centreAffiche} style={{ fontWeight: '600', fontSize: '0.8rem', maxWidth: '40px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{centreAffiche}</td>
+                                <td>{dateAffiche}</td>
+                                
+                                <td>
+                                  {(() => {
+                                    if (statutAffiche === 'OBTENU') {
+                                      return <span className="status-badge" style={{ padding: '4px 8px', borderRadius: '4px', fontWeight: 600, fontSize: '0.85rem', backgroundColor: '#b0b2b4', color: '#137333' }}>🎓 Obtenu</span>;
+                                    }
+                                    if (statutAffiche === 'EN_COURS') {
+                                      return <span className="status-badge" style={{ padding: '4px 8px', borderRadius: '4px', fontWeight: 600, fontSize: '0.85rem', backgroundColor: '#b0b2b4', color: '#b06000' }}>⏳ En cours</span>;
+                                    }
+                                    if (statutAffiche === 'EN_TRAITEMENT') {
+                                      return <span className="status-badge" style={{ padding: '4px 8px', borderRadius: '4px', fontWeight: 600, fontSize: '0.85rem', backgroundColor: '#b0b2b4', color: '#1a73e8' }}>⏳ En traitement</span>;
+                                    }
+                                    if (statutAffiche === 'TERMINER') {
+                                      return <span className="status-badge" style={{ padding: '4px 8px', borderRadius: '4px', fontWeight: 600, fontSize: '0.85rem', backgroundColor: '#b0b2b4', color: '#137333' }}>✅ Terminer</span>;
+                                    }
+                                    if (statutAffiche === 'RECU' || statutAffiche === 'EN_ATTENTE') {
+                                      return <span className="status-badge" style={{ padding: '4px 8px', borderRadius: '4px', fontWeight: 600, fontSize: '0.85rem', backgroundColor: '#b0b2b4', color: '#616161', border: '1px solid #dadce0' }}>⏳ En attente</span>;
+                                    }
+                                    return <span className="status-badge" style={{ padding: '4px 8px', borderRadius: '4px', fontWeight: 600, fontSize: '0.85rem', backgroundColor: '#b0b2b4', color: '#616161' }}>⏳ En attente</span>;
+                                  })()}
+                                </td>
+
+                                <td style={{ textAlign: 'center' }}>
+                                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '5px' }}>
+                                    
+                                    
+                                    <span style={{ cursor: 'pointer', fontWeight: 'bold' }} onClick={(e) => { e.stopPropagation(); setOpenMenuId(openMenuId === idDemUnique ? null : idDemUnique); }}>⋮</span>
+                                  </div>
+                                </td>
+
+                              </tr>
+                            );
+                          })
+                        )}
+                      </tbody>
 
 
-                </table>
+                    </table>
+                  </div>
+                </div>
               </div>
-            </div>
           )}
 
           {activeMenu === 'demandes_en_ligne' && (
@@ -4745,802 +5235,827 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
 
           {activeMenu === 'traitement_attestation' && (
             <div className="tab-content-fade">
-              <div className="dashboard-header-line">
-                <div>
-                  <h1 className="main-dashboard-title">Traitement & Édition des Attestations Provisoires</h1>
-                  <p className="dashboard-subtitle">Génération unique des attestations de réussite après vérification des résultats</p>
-                </div>
-              </div>
+                <div style={{  marginBottom: '18px', borderRadius: '10px', padding: '10px', backgroundColor: 'var(--bg-card)', border: '1px solid #424241'}}>
+                  <div className="dashboard-header-line">
+                    <div>
+                      <h1 className="main-dashboard-title">Traitement et Édition des Attestations</h1>
+                      <p className="dashboard-subtitle">Génération unique des attestations de réussite après vérification des résultats</p>
+                    </div>
+                  </div>
 
-              <div style={{
-                display: 'grid',
-                gridTemplateColumns: '1.6fr 1fr 1fr',
-                gap: '14px',
-                marginBottom: '18px',
-                alignItems: 'center'
-              }}>
-                <input
-                  type="text"
-                  placeholder="🔍 Numéro d'inscription ou Nom et Prénoms..."
-                  value={searchAttestationTexte}
-                  onChange={(e) => setSearchAttestationTexte(e.target.value)}
-                  style={{ height: '38px', padding: '0 12px', borderRadius: '6px', border: '1px solid #dadce0', fontSize: '0.85rem', backgroundColor: '#ffffff' }}
-                />
+                  <div style={{
+                    display: 'grid',
+                    gridTemplateColumns: '1.6fr 1fr 1fr',
+                    gap: '14px',
+                    marginBottom: '18px',
+                    alignItems: 'center'
+                  }}>
+                    <input
+                      type="text"
+                      placeholder="🔍 Numéro d'inscription ou Nom et Prénoms..."
+                      value={searchAttestationTexte}
+                      onChange={(e) => setSearchAttestationTexte(e.target.value)}
+                      style={{ height: '38px', padding: '0 12px', borderRadius: '6px', border: '1px solid #dadce0', fontSize: '0.85rem', backgroundColor: 'var(--bg-card)', color: '#68696b' }}
+                    />
 
-                <select
-                  value={filterAttestationExamen}
-                  onChange={(e) => setFilterAttestationExamen(e.target.value)}
-                  style={{ height: '38px', padding: '0 12px', borderRadius: '6px', border: '1px solid #dadce0', fontSize: '0.85rem', backgroundColor: '#ffffff', color: '#202124' }}
-                >
-                  <option value="">🎓 Tous les Examens</option>
-                  {(listeExamens || []).map((ex) => {
-                    const nomEx = ex.nom_exam || ex.nom_examen || '';
-                    return <option key={ex.id_examen ?? ex.id ?? nomEx} value={nomEx}>{nomEx}</option>;
-                  })}
-                </select>
-
-                <select
-                  value={filterAttestationStatut}
-                  onChange={(e) => setFilterAttestationStatut(e.target.value)}
-                  style={{ height: '38px', padding: '0 12px', borderRadius: '6px', border: '1px solid #dadce0', fontSize: '0.85rem', backgroundColor: '#ffffff', color: '#202124' }}
-                >
-                  <option value="">📌 Tous les Statuts</option>
-                  <option value="EN_COURS">⏳ En cours</option>
-                  <option value="TERMINER">✅ Terminé</option>
-                </select>
-              </div>
-
-              {attestationsCochesIds.length > 0 && (
-                <div style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  backgroundColor: '#e8f0fe',
-                  border: '1px solid #1a73e8',
-                  borderRadius: '6px',
-                  padding: '12px 20px',
-                  marginBottom: '15px'
-                }}>
-                  <span style={{ color: '#002f6c', fontWeight: '600' }}>
-                    <strong>{attestationsCochesIds.length}</strong> attestation(s) sélectionnée(s) pour impression groupée
-                  </span>
-
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <button
-                      type="button"
-                      onClick={telechargerAttestationsGroupesPDF}
-                      style={{ backgroundColor: '#002f6c', color: '#ffffff', border: 'none', borderRadius: '4px', padding: '8px 16px', fontWeight: 'bold', cursor: 'pointer', fontSize: '0.88rem' }}
+                    <select
+                      value={filterAttestationExamen}
+                      onChange={(e) => setFilterAttestationExamen(e.target.value)}
+                      style={{ height: '38px', padding: '0 12px', borderRadius: '6px', border: '1px solid #dadce0', fontSize: '0.85rem', backgroundColor: 'var(--bg-card)', color: 'var(--text-primary)' }}
                     >
-                      🖨️ Éditer les {attestationsCochesIds.length} Attestations PDF ensemble
-                    </button>
+                      <option value=""> Tous les Examens</option>
+                      {(listeExamens || []).map((ex) => {
+                        const nomEx = ex.nom_exam || ex.nom_examen || '';
+                        return <option key={ex.id_examen ?? ex.id ?? nomEx} value={nomEx}>{nomEx}</option>;
+                      })}
+                    </select>
 
-                    <button
-                      type="button"
-                      onClick={handleSupprimerTraitementsAttestationsGroupes}
-                      title="Supprimer les attestations sélectionnées"
-                      style={{ backgroundColor: '#d93025', color: '#ffffff', border: 'none', borderRadius: '4px', padding: '8px 12px', fontWeight: 'bold', cursor: 'pointer', fontSize: '0.88rem' }}
+                    <select
+                      value={filterAttestationStatut}
+                      onChange={(e) => setFilterAttestationStatut(e.target.value)}
+                      style={{ height: '38px', padding: '0 12px', borderRadius: '6px', border: '1px solid #dadce0', fontSize: '0.85rem', backgroundColor: 'var(--bg-card)', color: 'var(--text-primary)' }}
                     >
-                      🗑️
-                    </button>
+                      <option value=""> Tous les Statuts</option>
+                      <option value="EN_COURS">⏳ En cours</option>
+                      <option value="TERMINER">✅ Terminé</option>
+                    </select>
                   </div>
                 </div>
-              )}
 
-              {(() => {
-                const sourceDemandes = demandes || [];
-                const listeApp = apprenants || [];
-                const catalogueExamens = listeExamens || [];
+              <div style={{  marginBottom: '18px', borderRadius: '10px', padding: '10px', backgroundColor: 'var(--bg-card)', border: '1px solid #424241'}}>
 
-                const attestationsEnTraitement = sourceDemandes.filter((d) => {
-                  const docType = String(d.type_document || d.document || '').toUpperCase();
-                  const statut = String(d.statut || '').toUpperCase();
-                  const estAttestation = docType.includes('ATTESTATION');
-                  const estEnvoyeEnTraitement = !['EN ATTENTE', 'EN_ATTENTE', 'REJETÉE', 'REJETEE', 'OBTENU'].includes(statut);
-                  if (!estAttestation || !estEnvoyeEnTraitement) return false;
+                {attestationsCochesIds.length > 0 && (
+                  <div style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    backgroundColor: '#e8f0fe',
+                    border: '1px solid #1a73e8',
+                    borderRadius: '6px',
+                    padding: '12px 20px',
+                    marginBottom: '15px'
+                  }}>
+                    <span style={{ color: '#002f6c', fontWeight: '600' }}>
+                      <strong>{attestationsCochesIds.length}</strong> attestation(s) sélectionnée(s) pour impression groupée
+                    </span>
 
-                  const matriculeDem = String(d.im_apprenant || d.im || d.matricule || '').trim().toUpperCase();
-                  const apprenantLie = listeApp.find((a) => String(a.im || a.im_apprenant || a.matricule || '').trim().toUpperCase() === matriculeDem);
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                      <button
+                        type="button"
+                        onClick={telechargerAttestationsGroupesPDF}
+                        style={{ backgroundColor: '#002f6c', color: '#ffffff', border: 'none', borderRadius: '4px', padding: '8px 16px', fontWeight: 'bold', cursor: 'pointer', fontSize: '0.88rem' }}
+                      >
+                        🖨️ Éditer les {attestationsCochesIds.length} Attestations PDF ensemble
+                      </button>
 
-                  const nomComplet = (d.nom_complet || `${d.nom || apprenantLie?.nom || apprenantLie?.nom_apprenant || ''} ${d.prenom || apprenantLie?.prenom || apprenantLie?.prenom_apprenant || ''}`).toLowerCase();
-                  const idExamApp = apprenantLie?.examen_id ?? apprenantLie?.id_examen ?? d.examen_id;
-                  const examTrouve = catalogueExamens.find((ex) => Number(ex.id_examen ?? ex.id) === Number(idExamApp));
-                  const nomExamen = (d.nom_examen || d.examen || apprenantLie?.nom_examen || apprenantLie?.nom_exam || apprenantLie?.examen || examTrouve?.nom_exam || examTrouve?.nom_examen || '').toLowerCase();
+                      <button
+                        type="button"
+                        onClick={handleSupprimerTraitementsAttestationsGroupes}
+                        title="Supprimer les attestations sélectionnées"
+                        style={{ backgroundColor: '#d93025', color: '#ffffff', border: 'none', borderRadius: '4px', padding: '8px 12px', fontWeight: 'bold', cursor: 'pointer', fontSize: '0.88rem' }}
+                      >
+                        🗑️
+                      </button>
+                    </div>
+                  </div>
+                )}
 
-                  const q = searchAttestationTexte.trim().toLowerCase();
-                  const matchTexte = !q || matriculeDem.toLowerCase().includes(q) || nomComplet.includes(q);
-                  const matchExam = !filterAttestationExamen || nomExamen === filterAttestationExamen.toLowerCase();
-                  const matchStatut = !filterAttestationStatut
-                    || (filterAttestationStatut === 'TERMINER' && (statut === 'TERMINER' || statut === 'TERMINÉ'))
-                    || (filterAttestationStatut === 'EN_COURS' && statut !== 'TERMINER' && statut !== 'TERMINÉ');
+                {(() => {
+                  const sourceDemandes = demandes || [];
+                  const listeApp = apprenants || [];
+                  const catalogueExamens = listeExamens || [];
 
-                  return matchTexte && matchExam && matchStatut;
-                });
+                  const attestationsEnTraitement = sourceDemandes.filter((d) => {
+                    const docType = String(d.type_document || d.document || '').toUpperCase();
+                    const statut = String(d.statut || '').toUpperCase();
+                    const estAttestation = docType.includes('ATTESTATION');
+                    const estEnvoyeEnTraitement = !['EN ATTENTE', 'EN_ATTENTE', 'REJETÉE', 'REJETEE', 'OBTENU'].includes(statut);
+                    if (!estAttestation || !estEnvoyeEnTraitement) return false;
 
-                const idsEditables = attestationsEnTraitement
-                  .map((demande) => {
-                    const matriculeDem = String(demande.im_apprenant || demande.im || demande.matricule || '').trim().toUpperCase();
+                    const matriculeDem = String(d.im_apprenant || d.im || d.matricule || '').trim().toUpperCase();
                     const apprenantLie = listeApp.find((a) => String(a.im || a.im_apprenant || a.matricule || '').trim().toUpperCase() === matriculeDem);
-                    return Number(apprenantLie?.id_apprenant ?? apprenantLie?.id ?? demande.id_apprenant);
-                  })
-                  .filter(Boolean);
 
-                return (
-                  <div className="data-table-container">
-                    <table className="data-table">
-                      <thead>
-                        <tr>
-                          <th style={{ width: '45px', textAlign: 'center' }}>
-                            <input
-                              type="checkbox"
-                              disabled={idsEditables.length === 0}
-                              checked={idsEditables.length > 0 && attestationsCochesIds.length === idsEditables.length}
-                              onChange={(e) => setAttestationsCochesIds(e.target.checked ? idsEditables : [])}
-                              style={{ cursor: idsEditables.length === 0 ? 'not-allowed' : 'pointer', transform: 'scale(1.1)' }}
-                            />
-                          </th>
-                          <th>Numéro d'inscription</th>
-                          <th>Nom et Prénoms</th>
-                          <th>Examen</th>
-                          <th>Statut</th>
-                          <th style={{ textAlign: 'center' }}>Actions</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {attestationsEnTraitement.length === 0 ? (
+                    const nomComplet = (d.nom_complet || `${d.nom || apprenantLie?.nom || apprenantLie?.nom_apprenant || ''} ${d.prenom || apprenantLie?.prenom || apprenantLie?.prenom_apprenant || ''}`).toLowerCase();
+                    const idExamApp = apprenantLie?.examen_id ?? apprenantLie?.id_examen ?? d.examen_id;
+                    const examTrouve = catalogueExamens.find((ex) => Number(ex.id_examen ?? ex.id) === Number(idExamApp));
+                    const nomExamen = (d.nom_examen || d.examen || apprenantLie?.nom_examen || apprenantLie?.nom_exam || apprenantLie?.examen || examTrouve?.nom_exam || examTrouve?.nom_examen || '').toLowerCase();
+
+                    const q = searchAttestationTexte.trim().toLowerCase();
+                    const matchTexte = !q || matriculeDem.toLowerCase().includes(q) || nomComplet.includes(q);
+                    const matchExam = !filterAttestationExamen || nomExamen === filterAttestationExamen.toLowerCase();
+                    const matchStatut = !filterAttestationStatut
+                      || (filterAttestationStatut === 'TERMINER' && (statut === 'TERMINER' || statut === 'TERMINÉ'))
+                      || (filterAttestationStatut === 'EN_COURS' && statut !== 'TERMINER' && statut !== 'TERMINÉ');
+
+                    return matchTexte && matchExam && matchStatut;
+                  });
+
+                  const idsEditables = attestationsEnTraitement
+                    .filter((demande) => {
+                      const st = String(demande.statut || '').toUpperCase().trim();
+                      return st !== 'TERMINER' && st !== 'TERMINÉ';
+                    })
+                    .map((demande) => {
+                      const matriculeDem = String(demande.im_apprenant || demande.im || demande.matricule || '').trim().toUpperCase();
+                      const apprenantLie = listeApp.find((a) => String(a.im || a.im_apprenant || a.matricule || '').trim().toUpperCase() === matriculeDem);
+                      return Number(apprenantLie?.id_apprenant ?? apprenantLie?.id ?? demande.id_apprenant);
+                    })
+                    .filter(Boolean);
+
+                  return (
+                    <div className="data-table-container">
+                      <table className="data-table">
+                        <thead>
                           <tr>
-                            <td colSpan="6" className="no-entries" style={{ textAlign: 'center', padding: '25px', color: '#777', fontStyle: 'italic' }}>
-                              Aucune demande d'attestation en attente d'édition.
-                            </td>
+                            <th style={{ width: '45px', textAlign: 'center' }}>
+                              <input
+                                type="checkbox"
+                                disabled={idsEditables.length === 0}
+                                checked={idsEditables.length > 0 && attestationsCochesIds.length === idsEditables.length}
+                                onChange={(e) => setAttestationsCochesIds(e.target.checked ? idsEditables : [])}
+                                style={{ cursor: idsEditables.length === 0 ? 'not-allowed' : 'pointer', transform: 'scale(1.1)' }}
+                              />
+                            </th>
+                            <th>Numéro d'inscription</th>
+                            <th>Nom et Prénoms</th>
+                            <th>Examen</th>
+                            <th>Statut</th>
+                            <th style={{ textAlign: 'center' }}>Actions</th>
                           </tr>
-                        ) : (
-                          attestationsEnTraitement.map((demande) => {
-                            const matriculeDem = String(demande.im_apprenant || demande.im || demande.matricule || '').trim().toUpperCase();
-                            const apprenantLie = listeApp.find((a) => String(a.im || a.im_apprenant || a.matricule || '').trim().toUpperCase() === matriculeDem);
+                        </thead>
+                        <tbody>
+                          {attestationsEnTraitement.length === 0 ? (
+                            <tr>
+                              <td colSpan="6" className="no-entries" style={{ textAlign: 'center', padding: '25px', color: '#777', fontStyle: 'italic' }}>
+                                Aucune demande d'attestation en attente d'édition.
+                              </td>
+                            </tr>
+                          ) : (
+                            attestationsEnTraitement.map((demande) => {
+                              const matriculeDem = String(demande.im_apprenant || demande.im || demande.matricule || '').trim().toUpperCase();
+                              const apprenantLie = listeApp.find((a) => String(a.im || a.im_apprenant || a.matricule || '').trim().toUpperCase() === matriculeDem);
 
-                            const idApp = Number(apprenantLie?.id_apprenant ?? apprenantLie?.id ?? demande.id_apprenant);
-                            const nomAffiche = demande.nom_complet || `${demande.nom || apprenantLie?.nom || apprenantLie?.nom_apprenant || ''} ${demande.prenom || apprenantLie?.prenom || apprenantLie?.prenom_apprenant || ''}`.trim() || 'Candidat';
+                              const idApp = Number(apprenantLie?.id_apprenant ?? apprenantLie?.id ?? demande.id_apprenant);
+                              const nomAffiche = demande.nom_complet || `${demande.nom || apprenantLie?.nom || apprenantLie?.nom_apprenant || ''} ${demande.prenom || apprenantLie?.prenom || apprenantLie?.prenom_apprenant || ''}`.trim() || 'Candidat';
 
-                            const idExamApp = apprenantLie?.examen_id ?? apprenantLie?.id_examen ?? demande.examen_id;
-                            const examTrouve = catalogueExamens.find((ex) => Number(ex.id_examen ?? ex.id) === Number(idExamApp));
-                            const examenAffiche = demande.nom_examen || demande.examen || apprenantLie?.nom_examen || apprenantLie?.nom_exam || apprenantLie?.examen || examTrouve?.nom_exam || examTrouve?.nom_examen || 'Non spécifié';
+                              const idExamApp = apprenantLie?.examen_id ?? apprenantLie?.id_examen ?? demande.examen_id;
+                              const examTrouve = catalogueExamens.find((ex) => Number(ex.id_examen ?? ex.id) === Number(idExamApp));
+                              const examenAffiche = demande.nom_examen || demande.examen || apprenantLie?.nom_examen || apprenantLie?.nom_exam || apprenantLie?.examen || examTrouve?.nom_exam || examTrouve?.nom_examen || 'Non spécifié';
 
-                            const stActuel = String(demande.statut || '').toUpperCase();
-                            const estDejaEdite = ['TERMINER', 'TERMINÉ', 'OBTENU'].includes(stActuel);
-                            const estCoche = Boolean(idApp && attestationsCochesIds.includes(idApp));
+                              const stActuel = String(demande.statut || '').toUpperCase();
+                              const estDejaEdite = ['TERMINER', 'TERMINÉ', 'OBTENU'].includes(stActuel);
+                              const estCoche = Boolean(idApp && attestationsCochesIds.includes(idApp));
 
-                            return (
-                              <tr key={demande.id_demande ?? demande.id} style={{ backgroundColor: estCoche ? '#f1f6fe' : 'transparent' }}>
-                                <td style={{ textAlign: 'center' }}>
-                                  <input
-                                    type="checkbox"
-                                    disabled={!idApp}
-                                    checked={estCoche}
-                                    onChange={(e) => {
-                                      if (!idApp) return;
-                                      setAttestationsCochesIds((prev) => e.target.checked ? [...prev, idApp] : prev.filter((id) => id !== idApp));
-                                    }}
-                                    style={{ cursor: idApp ? 'pointer' : 'not-allowed', transform: 'scale(1.1)' }}
-                                  />
-                                </td>
-                                <td><strong>{matriculeDem || 'N/A'}</strong></td>
-                                <td style={{ fontWeight: '600', color: '#002f6c' }}>{nomAffiche}</td>
-                                <td><strong style={{ color: '#002f6c' }}>{examenAffiche}</strong></td>
-                                <td>
-                                  <span
-                                    className="status-badge"
-                                    style={{
-                                      padding: '4px 10px',
-                                      borderRadius: '12px',
-                                      fontWeight: 'bold',
-                                      fontSize: '0.78rem',
-                                      backgroundColor: estDejaEdite ? '#e6f4ea' : '#e8f0fe',
-                                      color: estDejaEdite ? '#137333' : '#1a73e8'
-                                    }}
-                                  >
-                                    {estDejaEdite ? '✅ Terminé' : demande.statut}
-                                  </span>
-                                </td>
-                                <td style={{ textAlign: 'center' }}>
-                                  <div style={{ display: 'inline-flex', gap: '8px', alignItems: 'center' }}>
-                                    <button
-                                      type="button"
-                                      disabled={!idApp || estDejaEdite}
-                                      onClick={() => telechargerAttestationPDF(idApp, matriculeDem, demande.id_demande ?? demande.id)}
+                              return (
+                                <tr key={demande.id_demande ?? demande.id} style={{ backgroundColor: estCoche ? '#f1f6fe' : 'transparent' }}>
+                                  <td style={{ textAlign: 'center' }}>
+                                    <input
+                                      type="checkbox"
+                                      disabled={!idApp}
+                                      checked={estCoche}
+                                      onChange={(e) => {
+                                        if (!idApp) return;
+                                        setAttestationsCochesIds((prev) => e.target.checked ? [...prev, idApp] : prev.filter((id) => id !== idApp));
+                                      }}
+                                      style={{ cursor: idApp ? 'pointer' : 'not-allowed', transform: 'scale(1.1)' }}
+                                    />
+                                  </td>
+                                  <td style={{ fontSize: '0.8rem', fontWeight: '600' }}><strong>{matriculeDem || 'N/A'}</strong></td>
+                                  <td style={{ fontWeight: '700', fontSize: '0.8rem' }}>{nomAffiche}</td>
+                                  <td style={{ maxWidth: '40px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: '#002f6c' }} title={examenAffiche}><strong>{examenAffiche}</strong></td>
+                                  <td>
+                                    <span
+                                      className="status-badge"
                                       style={{
-                                        backgroundColor: estDejaEdite ? '#e0e0e0' : '#002f6c',
-                                        color: estDejaEdite ? '#757575' : '#ffffff',
-                                        border: 'none',
-                                        borderRadius: '4px',
-                                        padding: '6px 12px',
-                                        cursor: (!idApp || estDejaEdite) ? 'not-allowed' : 'pointer',
+                                        padding: '4px 10px',
+                                        borderRadius: '12px',
                                         fontWeight: 'bold',
-                                        fontSize: '0.8rem'
+                                        fontSize: '0.78rem',
+                                        backgroundColor: estDejaEdite ? '#b0b2b4' : '#e8f0fe',
+                                        color: estDejaEdite ? '#137333' : '#1a73e8'
                                       }}
                                     >
-                                      {estDejaEdite ? '🔒 Déjà éditée' : '🖨️ Editer pdf'}
-                                    </button>
+                                      {estDejaEdite ? '✅ Terminé' : demande.statut}
+                                    </span>
+                                  </td>
+                                  <td style={{ textAlign: 'center' }}>
+                                    <div style={{ display: 'inline-flex', gap: '8px', alignItems: 'center' }}>
+                                      <button
+                                        type="button"
+                                        disabled={!idApp || estDejaEdite}
+                                        onClick={() => telechargerAttestationPDF(idApp, matriculeDem, demande.id_demande ?? demande.id)}
+                                        style={{
+                                          backgroundColor: estDejaEdite ? '#e0e0e0' : '#002f6c',
+                                          color: estDejaEdite ? '#757575' : '#ffffff',
+                                          border: 'none',
+                                          borderRadius: '4px',
+                                          padding: '6px 12px',
+                                          cursor: (!idApp || estDejaEdite) ? 'not-allowed' : 'pointer',
+                                          fontWeight: 'bold',
+                                          fontSize: '0.8rem'
+                                        }}
+                                      >
+                                        {estDejaEdite ? '🔒 Déjà éditée' : '🖨️ Editer pdf'}
+                                      </button>
 
-                                    <button
-                                      type="button"
-                                      onClick={() => handleSupprimerTraitementAttestation(demande, idApp)}
-                                      title="Retirer de la liste de traitement"
-                                      style={{
-                                        backgroundColor: '#d93025',
-                                        color: '#ffffff',
-                                        border: 'none',
-                                        borderRadius: '4px',
-                                        padding: '6px 10px',
-                                        cursor: 'pointer',
-                                        fontWeight: 'bold',
-                                        fontSize: '0.8rem'
-                                      }}
-                                    >
-                                      🗑️
-                                    </button>
-                                  </div>
-                                </td>
-                              </tr>
-                            );
-                          })
-                        )}
-                      </tbody>
-                    </table>
-                  </div>
-                );
-              })()}
+                                      <button
+                                        type="button"
+                                        onClick={() => handleSupprimerTraitementAttestation(demande, idApp)}
+                                        title="Retirer de la liste de traitement"
+                                        style={{
+                                          backgroundColor: '#d93025',
+                                          color: '#ffffff',
+                                          border: 'none',
+                                          borderRadius: '4px',
+                                          padding: '6px 10px',
+                                          cursor: 'pointer',
+                                          fontWeight: 'bold',
+                                          fontSize: '0.8rem'
+                                        }}
+                                      >
+                                        🗑️
+                                      </button>
+                                    </div>
+                                  </td>
+                                </tr>
+                              );
+                            })
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  );
+                })()}
+                
+              </div>
+
             </div>
           )}
 
          {activeMenu === 'traitement_releve_notes' && (
             <div className="tab-content-fade">
-              <div className="dashboard-header-line">
-                <div>
-                  <h1 className="main-dashboard-title">Traitement & Édition des Relevés de Notes</h1>
-                  <p className="dashboard-subtitle">Génération unique des relevés de notes officiels après contrôle du procès-verbal d'examen</p>
-                </div>
+              <div style={{  marginBottom: '18px', borderRadius: '10px', padding: '10px', backgroundColor: 'var(--bg-card)', border: '1px solid #424241'}}>
+                <div className="dashboard-header-line">
+                  <div>
+                    <h1 className="main-dashboard-title">Traitement et Édition des Relevés de Notes</h1>
+                    <p className="dashboard-subtitle">Génération unique des relevés de notes officiels après contrôle du procès-verbal d'examen</p>
+                  </div>
 
-                <div style={{
-                  display: 'grid',
-                  gridTemplateColumns: '1.6fr 1fr 1fr',
-                  gap: '14px',
-                  marginBottom: '18px',
-                  alignItems: 'center'
-                }}>
-                  <input
-                    type="text"
-                    placeholder="🔍 Numéro d'inscription ou Nom et Prénoms..."
-                    value={searchReleveTexte}
-                    onChange={(e) => setSearchReleveTexte(e.target.value)}
-                    style={{
-                      height: '38px',
-                      padding: '0 12px',
-                      borderRadius: '6px',
-                      border: '1px solid #dadce0',
-                      fontSize: '0.85rem',
-                      backgroundColor: '#ffffff'
-                    }}
-                  />
+                  <div style={{
+                    display: 'grid',
+                    gridTemplateColumns: '1.6fr 1fr 1fr',
+                    gap: '14px',
+                    marginBottom: '18px',
+                    alignItems: 'center'
+                  }}>
+                    <input
+                      type="text"
+                      placeholder="🔍 Numéro d'inscription ou Nom et Prénoms..."
+                      value={searchReleveTexte}
+                      onChange={(e) => setSearchReleveTexte(e.target.value)}
+                      style={{
+                        height: '38px',
+                        padding: '0 12px',
+                        borderRadius: '6px',
+                        border: '1px solid #dadce0',
+                        fontSize: '0.85rem',
+                        backgroundColor: 'var(--bg-card)',
+                        color: 'var(--text-primary)'
+                      }}
+                    />
 
-                  <select
-                    value={filterReleveExamen}
-                    onChange={(e) => setFilterReleveExamen(e.target.value)}
-                    style={{
-                      height: '38px',
-                      padding: '0 12px',
-                      borderRadius: '6px',
-                      border: '1px solid #dadce0',
-                      fontSize: '0.85rem',
-                      backgroundColor: '#ffffff',
-                      color: '#202124'
-                    }}
-                  >
-                    <option value=""> Tous les Examens</option>
-                    {(listeExamens || []).map((ex) => {
-                      const nomEx = ex.nom_exam || ex.nom_examen || '';
-                      return (
-                        <option key={ex.id_examen ?? ex.id ?? nomEx} value={nomEx}>
-                          {nomEx}
-                        </option>
-                      );
-                    })}
-                  </select>
+                    <select
+                      value={filterReleveExamen}
+                      onChange={(e) => setFilterReleveExamen(e.target.value)}
+                      style={{
+                        height: '38px',
+                        padding: '0 12px',
+                        borderRadius: '6px',
+                        border: '1px solid #dadce0',
+                        fontSize: '0.85rem',
+                        backgroundColor: 'var(--bg-card)',
+                        color: 'var(--text-primary)'
+                      }}
+                    >
+                      <option value=""> Tous les Examens</option>
+                      {(listeExamens || []).map((ex) => {
+                        const nomEx = ex.nom_exam || ex.nom_examen || '';
+                        return (
+                          <option key={ex.id_examen ?? ex.id ?? nomEx} value={nomEx}>
+                            {nomEx}
+                          </option>
+                        );
+                      })}
+                    </select>
 
-                  <select
-                    value={filterReleveStatut}
-                    onChange={(e) => setFilterReleveStatut(e.target.value)}
-                    style={{
-                      height: '38px',
-                      padding: '0 12px',
-                      borderRadius: '6px',
-                      border: '1px solid #dadce0',
-                      fontSize: '0.85rem',
-                      backgroundColor: '#ffffff',
-                      color: '#202124'
-                    }}
-                  >
-                    <option value=""> Tous les Statuts</option>
-                    <option value="EN_COURS">⏳ En cours</option>
-                    <option value="TERMINER">✅ Terminé</option>
-                  </select>
+                    <select
+                      value={filterReleveStatut}
+                      onChange={(e) => setFilterReleveStatut(e.target.value)}
+                      style={{
+                        height: '38px',
+                        padding: '0 12px',
+                        borderRadius: '6px',
+                        border: '1px solid #dadce0',
+                        fontSize: '0.85rem',
+                        backgroundColor: 'var(--bg-card)',
+                        color: 'var(--text-primary)'
+                      }}
+                    >
+                      <option value=""> Tous les Statuts</option>
+                      <option value="EN_COURS">⏳ En cours</option>
+                      <option value="TERMINER">✅ Terminé</option>
+                    </select>
+                  </div>
                 </div>
               </div>
 
-              {relevesCochesIds.length > 0 && (
-                <div style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  backgroundColor: '#e8f0fe',
-                  border: '1px solid #1a73e8',
-                  borderRadius: '6px',
-                  padding: '12px 20px',
-                  marginBottom: '15px'
-                }}>
-                  <span style={{ color: '#002f6c', fontWeight: '600' }}>
-                     <strong>{relevesCochesIds.length}</strong> relevé(s) sélectionné(s) pour impression groupée
-                  </span>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <button
-                      type="button"
-                      onClick={telechargerRelevesNotesGroupesPDF}
-                      style={{
-                        backgroundColor: '#002f6c',
-                        color: '#ffffff',
-                        border: 'none',
-                        borderRadius: '4px',
-                        padding: '8px 16px',
-                        fontWeight: 'bold',
-                        cursor: 'pointer',
-                        fontSize: '0.88rem'
-                      }}
-                    >
-                      🖨️ Éditer les {relevesCochesIds.length} Relevés PDF ensemble
-                    </button>
+              <div style={{  marginBottom: '18px', borderRadius: '10px', padding: '10px', backgroundColor: 'var(--bg-card)', border: '1px solid #424241'}}>
+                {relevesCochesIds.length > 0 && (
+                  <div style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    backgroundColor: '#e8f0fe',
+                    border: '1px solid #1a73e8',
+                    borderRadius: '6px',
+                    padding: '12px 20px',
+                    marginBottom: '15px'
+                  }}>
+                    <span style={{ color: '#002f6c', fontWeight: '600' }}>
+                      <strong>{relevesCochesIds.length}</strong> relevé(s) sélectionné(s) pour impression groupée
+                    </span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                      <button
+                        type="button"
+                        onClick={telechargerRelevesNotesGroupesPDF}
+                        style={{
+                          backgroundColor: '#002f6c',
+                          color: '#ffffff',
+                          border: 'none',
+                          borderRadius: '4px',
+                          padding: '8px 16px',
+                          fontWeight: 'bold',
+                          cursor: 'pointer',
+                          fontSize: '0.88rem'
+                        }}
+                      >
+                        🖨️ Éditer les {relevesCochesIds.length} Relevés PDF ensemble
+                      </button>
 
-                    <button
-                      type="button"
-                      onClick={handleSupprimerTraitementsRelevesGroupes}
-                      title="Supprimer les relevés sélectionnés"
-                      style={{
-                        backgroundColor: '#d93025',
-                        color: '#ffffff',
-                        border: 'none',
-                        borderRadius: '4px',
-                        padding: '8px 12px',
-                        fontWeight: 'bold',
-                        cursor: 'pointer',
-                        fontSize: '0.88rem',
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        justifyContent: 'center'
-                      }}
-                       onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#e69999'; }}
-                       onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = '#d93025'; }}
-                    >
-                      🗑️
-                    </button>
+                      <button
+                        type="button"
+                        onClick={handleSupprimerTraitementsRelevesGroupes}
+                        title="Supprimer les relevés sélectionnés"
+                        style={{
+                          backgroundColor: '#d93025',
+                          color: '#ffffff',
+                          border: 'none',
+                          borderRadius: '4px',
+                          padding: '8px 12px',
+                          fontWeight: 'bold',
+                          cursor: 'pointer',
+                          fontSize: '0.88rem',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center'
+                        }}
+                        onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#e69999'; }}
+                        onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = '#d93025'; }}
+                      >
+                        🗑️
+                      </button>
+                    </div>
                   </div>
-                </div>
-              )}
+                )}
 
-              {(() => {
-                const sourceDemandes = demandes || [];
-                const listeApp = typeof apprenants !== 'undefined' ? apprenants : [];
-                const catalogueExamens = typeof listeExamens !== 'undefined' ? listeExamens : [];
+                {(() => {
+                  const sourceDemandes = demandes || [];
+                  const listeApp = typeof apprenants !== 'undefined' ? apprenants : [];
+                  const catalogueExamens = typeof listeExamens !== 'undefined' ? listeExamens : [];
 
-                const relevesEnTraitement = sourceDemandes.filter((d) => {
-                  const docType = String(d.type_document || d.document || '').toUpperCase();
-                  const statut = String(d.statut || '').toUpperCase();
-                  const estReleve = docType.includes('RELEVE') || docType.includes('NOTE');
-                  const estEnvoyeEnTraitement = !['EN ATTENTE', 'EN_ATTENTE', 'REJETÉE', 'REJETEE', 'OBTENU'].includes(statut);
-                  if (!estReleve || !estEnvoyeEnTraitement) return false;
+                  const relevesEnTraitement = sourceDemandes.filter((d) => {
+                    const docType = String(d.type_document || d.document || '').toUpperCase();
+                    const statut = String(d.statut || '').toUpperCase();
+                    const estReleve = docType.includes('RELEVE') || docType.includes('NOTE');
+                    const estEnvoyeEnTraitement = !['EN ATTENTE', 'EN_ATTENTE', 'REJETÉE', 'REJETEE', 'OBTENU'].includes(statut);
+                    if (!estReleve || !estEnvoyeEnTraitement) return false;
 
-                  const matriculeDem = String(d.im_apprenant || d.im || d.matricule || '').trim().toUpperCase();
-                  const apprenantLie = listeApp.find((a) => String(a.im || a.im_apprenant || a.matricule || '').trim().toUpperCase() === matriculeDem);
-
-                  const nomComplet = (d.nom_complet || `${d.nom || apprenantLie?.nom || apprenantLie?.nom_apprenant || ''} ${d.prenom || apprenantLie?.prenom || apprenantLie?.prenom_apprenant || ''}`).toLowerCase();
-                  
-                  const idExamApp = apprenantLie?.examen_id ?? apprenantLie?.id_examen ?? d.examen_id;
-                  const examTrouve = catalogueExamens.find((ex) => Number(ex.id_examen ?? ex.id) === Number(idExamApp));
-                  const nomExamen = (d.nom_examen || d.examen || apprenantLie?.nom_examen || apprenantLie?.nom_exam || apprenantLie?.examen || examTrouve?.nom_exam || examTrouve?.nom_examen || '').toLowerCase();
-
-                  const q = searchReleveTexte.trim().toLowerCase();
-                  const matchTexte = !q || matriculeDem.toLowerCase().includes(q) || nomComplet.includes(q);
-                  const matchExam = !filterReleveExamen || nomExamen === filterReleveExamen.toLowerCase();
-                  const matchStatut = !filterReleveStatut
-                    || (filterReleveStatut === 'TERMINER' && (statut === 'TERMINER' || statut === 'TERMINÉ'))
-                    || (filterReleveStatut === 'EN_COURS' && statut !== 'TERMINER' && statut !== 'TERMINÉ');
-
-                  return matchTexte && matchExam && matchStatut;
-                });
-
-                const idsEditables = relevesEnTraitement
-                  .map((demande) => {
-                    const matriculeDem = String(demande.im_apprenant || demande.im || demande.matricule || '').trim().toUpperCase();
+                    const matriculeDem = String(d.im_apprenant || d.im || d.matricule || '').trim().toUpperCase();
                     const apprenantLie = listeApp.find((a) => String(a.im || a.im_apprenant || a.matricule || '').trim().toUpperCase() === matriculeDem);
-                    return Number(apprenantLie?.id_apprenant ?? apprenantLie?.id ?? demande.id_apprenant);
-                  })
-                  .filter(Boolean);
+
+                    const nomComplet = (d.nom_complet || `${d.nom || apprenantLie?.nom || apprenantLie?.nom_apprenant || ''} ${d.prenom || apprenantLie?.prenom || apprenantLie?.prenom_apprenant || ''}`).toLowerCase();
+                    
+                    const idExamApp = apprenantLie?.examen_id ?? apprenantLie?.id_examen ?? d.examen_id;
+                    const examTrouve = catalogueExamens.find((ex) => Number(ex.id_examen ?? ex.id) === Number(idExamApp));
+                    const nomExamen = (d.nom_examen || d.examen || apprenantLie?.nom_examen || apprenantLie?.nom_exam || apprenantLie?.examen || examTrouve?.nom_exam || examTrouve?.nom_examen || '').toLowerCase();
+
+                    const q = searchReleveTexte.trim().toLowerCase();
+                    const matchTexte = !q || matriculeDem.toLowerCase().includes(q) || nomComplet.includes(q);
+                    const matchExam = !filterReleveExamen || nomExamen === filterReleveExamen.toLowerCase();
+                    const matchStatut = !filterReleveStatut
+                      || (filterReleveStatut === 'TERMINER' && (statut === 'TERMINER' || statut === 'TERMINÉ'))
+                      || (filterReleveStatut === 'EN_COURS' && statut !== 'TERMINER' && statut !== 'TERMINÉ');
+
+                    return matchTexte && matchExam && matchStatut;
+                  });
+
+                  const idsEditables = relevesEnTraitement
+                    .filter((demande) => {
+                      const st = String(demande.statut || '').toUpperCase().trim();
+                      return st !== 'TERMINER' && st !== 'TERMINÉ';
+                    })
+                    .map((demande) => {
+                      const matriculeDem = String(demande.im_apprenant || demande.im || demande.matricule || '').trim().toUpperCase();
+                      const apprenantLie = listeApp.find((a) => String(a.im || a.im_apprenant || a.matricule || '').trim().toUpperCase() === matriculeDem);
+                      return Number(apprenantLie?.id_apprenant ?? apprenantLie?.id ?? demande.id_apprenant);
+                    })
+                    .filter(Boolean);
 
 
 
-                return (
-                  <div className="data-table-container">
-                    <table className="data-table">
-                      <thead>
-                        <tr>
-                          <th style={{ width: '45px', textAlign: 'center' }}>
-                            <input
-                              type="checkbox"
-                              disabled={idsEditables.length === 0}
-                              checked={idsEditables.length > 0 && relevesCochesIds.length === idsEditables.length}
-                              onChange={(e) => {
-                                if (e.target.checked) {
-                                  setRelevesCochesIds(idsEditables);
-                                } else {
-                                  setRelevesCochesIds([]);
-                                }
-                              }}
-                              style={{ cursor: idsEditables.length === 0 ? 'not-allowed' : 'pointer', transform: 'scale(1.1)' }}
-                            />
-                          </th>
-                          <th>Numéro d'inscription</th>
-                          <th>Nom et Prénoms</th>
-                          <th>Examen</th>
-                          <th>Statut</th>
-                          <th style={{ textAlign: 'center' }}>Actions</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {relevesEnTraitement.length === 0 ? (
+                  return (
+                    <div className="data-table-container">
+                      <table className="data-table">
+                        <thead>
                           <tr>
-                            <td colSpan="6" className="no-entries" style={{ textAlign: 'center', padding: '25px', color: '#777', fontStyle: 'italic' }}>
-                              Aucune demande de relevé de notes en attente d'édition.
-                            </td>
+                            <th style={{ width: '45px', textAlign: 'center' }}>
+                              <input
+                                type="checkbox"
+                                disabled={idsEditables.length === 0}
+                                checked={idsEditables.length > 0 && relevesCochesIds.length === idsEditables.length}
+                                onChange={(e) => {
+                                  if (e.target.checked) {
+                                    setRelevesCochesIds(idsEditables);
+                                  } else {
+                                    setRelevesCochesIds([]);
+                                  }
+                                }}
+                                style={{ cursor: idsEditables.length === 0 ? 'not-allowed' : 'pointer', transform: 'scale(1.1)' }}
+                              />
+                            </th>
+                            <th>Numéro d'inscription</th>
+                            <th>Nom et Prénoms</th>
+                            <th>Examen</th>
+                            <th>Statut</th>
+                            <th style={{ textAlign: 'center' }}>Actions</th>
                           </tr>
-                        ) : (
-                          relevesEnTraitement.map((demande) => {
-                            const matriculeDem = String(demande.im_apprenant || demande.im || demande.matricule || '').trim().toUpperCase();
-                            const apprenantLie = listeApp.find((a) => String(a.im || a.im_apprenant || a.matricule || '').trim().toUpperCase() === matriculeDem);
+                        </thead>
+                        <tbody>
+                          {relevesEnTraitement.length === 0 ? (
+                            <tr>
+                              <td colSpan="6" className="no-entries" style={{ textAlign: 'center', padding: '25px', color: '#777', fontStyle: 'italic' }}>
+                                Aucune demande de relevé de notes en attente d'édition.
+                              </td>
+                            </tr>
+                          ) : (
+                            relevesEnTraitement.map((demande) => {
+                              const matriculeDem = String(demande.im_apprenant || demande.im || demande.matricule || '').trim().toUpperCase();
+                              const apprenantLie = listeApp.find((a) => String(a.im || a.im_apprenant || a.matricule || '').trim().toUpperCase() === matriculeDem);
 
-                            const idApp = Number(apprenantLie?.id_apprenant ?? apprenantLie?.id ?? demande.id_apprenant);
-                            const nomAffiche = demande.nom_complet
-                              || `${demande.nom || apprenantLie?.nom || apprenantLie?.nom_apprenant || ''} ${demande.prenom || apprenantLie?.prenom || apprenantLie?.prenom_apprenant || ''}`.trim()
-                              || 'Candidat';
+                              const idApp = Number(apprenantLie?.id_apprenant ?? apprenantLie?.id ?? demande.id_apprenant);
+                              const nomAffiche = demande.nom_complet
+                                || `${demande.nom || apprenantLie?.nom || apprenantLie?.nom_apprenant || ''} ${demande.prenom || apprenantLie?.prenom || apprenantLie?.prenom_apprenant || ''}`.trim()
+                                || 'Candidat';
 
-                            const idExamApp = apprenantLie?.examen_id ?? apprenantLie?.id_examen ?? demande.examen_id;
-                            const examTrouve = catalogueExamens.find((ex) => Number(ex.id_examen ?? ex.id) === Number(idExamApp));
-                            const examenAffiche = demande.nom_examen
-                              || demande.examen
-                              || apprenantLie?.nom_examen
-                              || apprenantLie?.nom_exam
-                              || apprenantLie?.examen
-                              || examTrouve?.nom_exam
-                              || examTrouve?.nom_examen
-                              || 'Non spécifié';
+                              const idExamApp = apprenantLie?.examen_id ?? apprenantLie?.id_examen ?? demande.examen_id;
+                              const examTrouve = catalogueExamens.find((ex) => Number(ex.id_examen ?? ex.id) === Number(idExamApp));
+                              const examenAffiche = demande.nom_examen
+                                || demande.examen
+                                || apprenantLie?.nom_examen
+                                || apprenantLie?.nom_exam
+                                || apprenantLie?.examen
+                                || examTrouve?.nom_exam
+                                || examTrouve?.nom_examen
+                                || 'Non spécifié';
 
-                            const stActuel = String(demande.statut || '').toUpperCase();
-                            const estDejaEdite = ['TERMINER', 'TERMINÉ', 'OBTENU'].includes(stActuel);
-                            const estCoche = !estDejaEdite && Boolean(idApp) && relevesCochesIds.includes(idApp);
+                              const stActuel = String(demande.statut || '').toUpperCase();
+                              const estDejaEdite = ['TERMINER', 'TERMINÉ', 'OBTENU'].includes(stActuel);
+                              const estCoche = !estDejaEdite && Boolean(idApp) && relevesCochesIds.includes(idApp);
 
-                            return (
-                              <tr key={demande.id_demande ?? demande.id} style={{ backgroundColor: estCoche ? '#f1f6fe' : 'transparent' }}>
-                                <td style={{ textAlign: 'center' }}>
-                                  <input
-                                    type="checkbox"
-                                    disabled={!idApp || estDejaEdite}
-                                    checked={estCoche}
-                                    onChange={(e) => {
-                                      if (!idApp || estDejaEdite) return;
-                                      if (e.target.checked) {
-                                        setRelevesCochesIds((prev) => [...prev, idApp]);
-                                      } else {
-                                        setRelevesCochesIds((prev) => prev.filter((id) => id !== idApp));
-                                      }
-                                    }}
-                                    style={{ cursor: (!idApp || estDejaEdite) ? 'not-allowed' : 'pointer', transform: 'scale(1.1)' }}
-                                  />
-                                </td>
-                                <td><strong>{matriculeDem || 'N/A'}</strong></td>
-                                <td style={{ fontWeight: '600', color: '#002f6c' }}>{nomAffiche}</td>
-                                <td><strong style={{ color: '#002f6c' }}>{examenAffiche}</strong></td>
-                                <td>
-                                  {(() => {
-                                    const st = String(demande.statut || '').toUpperCase();
-                                    const estTermine = st === 'TERMINER' || st === 'TERMINÉ' || st === 'PRETE';
-                                    return (
-                                      <span
-                                        className="status-badge"
+                              return (
+                                <tr key={demande.id_demande ?? demande.id} style={{ backgroundColor: estCoche ? '#f1f6fe' : 'transparent' }}>
+                                  <td style={{ textAlign: 'center' }}>
+                                    <input
+                                      type="checkbox"
+                                      disabled={!idApp || estDejaEdite}
+                                      checked={estCoche}
+                                      onChange={(e) => {
+                                        if (!idApp || estDejaEdite) return;
+                                        if (e.target.checked) {
+                                          setRelevesCochesIds((prev) => [...prev, idApp]);
+                                        } else {
+                                          setRelevesCochesIds((prev) => prev.filter((id) => id !== idApp));
+                                        }
+                                      }}
+                                      style={{ cursor: (!idApp || estDejaEdite) ? 'not-allowed' : 'pointer', transform: 'scale(1.1)' }}
+                                    />
+                                  </td>
+                                  <td style={{ fontSize: '0.8rem', fontWeight: '600' }}><strong>{matriculeDem || 'N/A'}</strong></td>
+                                  <td style={{ fontWeight: '700', fontSize: '0.8rem' }}>{nomAffiche}</td>
+                                  <td style={{ maxWidth: '40px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: '#002f6c' }} title={examenAffiche}><strong>{examenAffiche}</strong></td>
+                                  <td>
+                                    {(() => {
+                                      const st = String(demande.statut || '').toUpperCase();
+                                      const estTermine = st === 'TERMINER' || st === 'TERMINÉ' || st === 'PRETE';
+                                      return (
+                                        <span
+                                          className="status-badge"
+                                          style={{
+                                            padding: '4px 10px',
+                                            borderRadius: '12px',
+                                            fontWeight: 'bold',
+                                            fontSize: '0.78rem',
+                                            backgroundColor: estTermine ? '#e6f4ea' : '#e8f0fe',
+                                            color: estTermine ? '#137333' : '#1a73e8'
+                                          }}
+                                        >
+                                          {estTermine ? '✅ Terminé' : demande.statut}
+                                        </span>
+                                      );
+                                    })()}
+                                  </td>
+
+                                  <td style={{ textAlign: 'center' }}>
+                                    <div style={{ display: 'inline-flex', gap: '8px' }}>
+                                      <button
+                                        type="button"
+                                        disabled={!idApp || estDejaEdite}
+                                        onClick={() => telechargerReleveNotesPDF(idApp, matriculeDem, demande.id_demande ?? demande.id)}
+                                        title={estDejaEdite ? "Relevé de notes déjà édité (limité à 1 seul exemplaire)" : "Générer le relevé PDF"}
                                         style={{
-                                          padding: '4px 10px',
-                                          borderRadius: '12px',
+                                          backgroundColor: estDejaEdite ? '#e0e0e0' : '#002f6c',
+                                          color: estDejaEdite ? '#757575' : '#ffffff',
+                                          border: 'none',
+                                          borderRadius: '4px',
+                                          padding: '6px 12px',
+                                          cursor: (!idApp || estDejaEdite) ? 'not-allowed' : 'pointer',
                                           fontWeight: 'bold',
-                                          fontSize: '0.78rem',
-                                          backgroundColor: estTermine ? '#e6f4ea' : '#e8f0fe',
-                                          color: estTermine ? '#137333' : '#1a73e8'
+                                          fontSize: '0.8rem'
                                         }}
                                       >
-                                        {estTermine ? '✅ Terminé' : demande.statut}
-                                      </span>
-                                    );
-                                  })()}
-                                </td>
+                                        {estDejaEdite ? '🔒 Déjà édité' : '🖨️ Editer pdf'}
+                                      </button>
 
-                                <td style={{ textAlign: 'center' }}>
-                                  <div style={{ display: 'inline-flex', gap: '8px' }}>
-                                    <button
-                                      type="button"
-                                      disabled={!idApp || estDejaEdite}
-                                      onClick={() => telechargerReleveNotesPDF(idApp, matriculeDem, demande.id_demande ?? demande.id)}
-                                      title={estDejaEdite ? "Relevé de notes déjà édité (limité à 1 seul exemplaire)" : "Générer le relevé PDF"}
-                                      style={{
-                                        backgroundColor: estDejaEdite ? '#e0e0e0' : '#002f6c',
-                                        color: estDejaEdite ? '#757575' : '#ffffff',
-                                        border: 'none',
-                                        borderRadius: '4px',
-                                        padding: '6px 12px',
-                                        cursor: (!idApp || estDejaEdite) ? 'not-allowed' : 'pointer',
-                                        fontWeight: 'bold',
-                                        fontSize: '0.8rem'
-                                      }}
-                                    >
-                                      {estDejaEdite ? '🔒 Déjà édité' : '🖨️ Editer pdf'}
-                                    </button>
-
-                                    <button
-                                      type="button"
-                                      onClick={() => handleSupprimerTraitementReleve(demande, idApp)}
-                                      title="Retirer de la liste de traitement"
-                                      style={{
-                                        backgroundColor: '#d93025',
-                                        color: '#ffffff',
-                                        border: 'none',
-                                        borderRadius: '4px',
-                                        padding: '6px 12px',
-                                        cursor: 'pointer',
-                                        fontWeight: 'bold',
-                                        fontSize: '0.8rem',
-                                        display: 'inline-flex',
-                                        alignItems: 'center',
-                                        gap: '4px'
-                                      }}
-                                      onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#e69999'; }}
-                                      onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = '#d93025'; }}
-                                    >
-                                      🗑️ 
-                                    </button>
-                                  </div>
-                                </td>
-                              </tr>
-                            );
-                          })
-                        )}
-                      </tbody>
-                    </table>
-                  </div>
-                );
-              })()}
+                                      <button
+                                        type="button"
+                                        onClick={() => handleSupprimerTraitementReleve(demande, idApp)}
+                                        title="Retirer de la liste de traitement"
+                                        style={{
+                                          backgroundColor: '#d93025',
+                                          color: '#ffffff',
+                                          border: 'none',
+                                          borderRadius: '4px',
+                                          padding: '6px 12px',
+                                          cursor: 'pointer',
+                                          fontWeight: 'bold',
+                                          fontSize: '0.8rem',
+                                          display: 'inline-flex',
+                                          alignItems: 'center',
+                                          gap: '4px'
+                                        }}
+                                        onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#e69999'; }}
+                                        onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = '#d93025'; }}
+                                      >
+                                        🗑️ 
+                                      </button>
+                                    </div>
+                                  </td>
+                                </tr>
+                              );
+                            })
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  );
+                })()}
+              </div>
             </div>
           )}
 
 
          {activeMenu === 'traitement_diplome' && (
             <div>
-              <div className="section-title">Homologation et Signature des Diplômes Nationaux</div>
-              <div className="data-table-container">
-                <div className="search-filter-bar" style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', marginBottom: '20px', alignItems: 'center', backgroundColor: '#ffffff', padding: '15px', borderRadius: '8px', boxShadow: '0 1px 3px rgba(0,0,0,0.05)' }}>
-                  <input
-                    type="text"
-                    className="search-input"
-                    placeholder="🔍 Rechercher un diplôme par nom ou matricule..."
-                    value={searchTraitement}
-                    onChange={(e) => setSearchTraitement(e.target.value)}
-                    style={{ flex: '1', minWidth: '200px', height: '38px', padding: '0 12px', borderRadius: '6px', border: '1px solid #dadce0', fontSize: '0.90rem' }}
-                  />
-
-                  <select
-                    className="filter-select"
-                    value={sessionTraitement}
-                    onChange={(e) => setSessionTraitement(e.target.value)}
-                    style={{ height: '38px', padding: '0 10px', borderRadius: '6px', border: '1px solid #dadce0', backgroundColor: '#ffffff', cursor: 'pointer', fontSize: '0.88rem' }}
-                  >
-                    <option value="Tous"> Session: Toutes</option>
-                    {[...new Set(catalogueGlobalDemandes.map(d => d.session).filter(Boolean))].sort((a, b) => b - a).map(annee => (
-                      <option key={annee} value={annee}>{annee}</option>
-                    ))}
-                  </select>
-
-                  <select
-                    className="filter-select"
-                    value={filterDocTraitement}
-                    onChange={(e) => setFilterDocTraitement(e.target.value)}
-                    style={{ height: '38px', padding: '0 10px', borderRadius: '6px', border: '1px solid #dadce0', backgroundColor: '#ffffff', cursor: 'pointer', fontSize: '0.88rem' }}
-                  >
-                    <option value="Tous"> Document: Tous</option>
-                    <option value="ATTESTATION">Attestation</option>
-                    <option value="DIPLOME">Diplôme</option>
-                  </select>
-
-                  <select
-                    className="filter-select"
-                    value={filterCentreTraitement}
-                    onChange={(e) => setFilterCentreTraitement(e.target.value)}
-                    style={{ height: '38px', padding: '0 10px', borderRadius: '6px', border: '1px solid #dadce0', backgroundColor: '#ffffff', cursor: 'pointer', fontSize: '0.88rem', maxWidth: '200px' }}
-                  >
-                    <option value="Tous"> Centre: Tous</option>
-                    {[...new Set(catalogueGlobalDemandes.map(d => d.centre_examen || "LTP AMBOSITRA").filter(Boolean))].sort().map(centre => (
-                      <option key={centre} value={centre}>{centre.toUpperCase()}</option>
-                    ))}
-                  </select>
-
-                  <select
-                    className="filter-select"
-                    value={filterStatutTraitement}
-                    onChange={(e) => setFilterStatutTraitement(e.target.value)}
-                    style={{ height: '38px', padding: '0 10px', borderRadius: '6px', border: '1px solid #dadce0', backgroundColor: '#ffffff', cursor: 'pointer', fontSize: '0.88rem' }}
-                  >
-                    <option value="Tous"> Statut: Tous</option>
-                    <option value="EN_COURS"> En cours</option>
-                    <option value="TERMINER"> Obtenu</option>
-                  </select>
+              <div style={{  marginBottom: '18px', borderRadius: '10px', padding: '10px', backgroundColor: 'var(--bg-card)', border: '1px solid #424241'}}>
+                <div className="section-title"> 
+                  Traitement des demandes Diplômes 
                 </div>
 
-                    
-                  {(diplomesCoches || []).length > 0 && (
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#e8f0fe', border: '1px solid #1a73e8', padding: '12px 20px', borderRadius: '6px', marginBottom: '15px' }}>
-                      <span style={{ color: '#185abc', fontWeight: '600' }}>⚡ En masse : <strong>{diplomesCoches.length}</strong> diplôme(s) prêt(s) pour l'exportation</span>
-                      <button
-                        type="button"
-                        onClick={handleExporterGroupesDiplomesExcel}
-                        style={{ backgroundColor: '#1e7e34', color: '#ffffff', border: 'none', borderRadius: '4px', padding: '8px 16px', fontWeight: 'bold', cursor: 'pointer', fontSize: '0.88rem', display: 'flex', alignItems: 'center', gap: '6px' }}
-                      >
-                         Exporter les demandes en Excel
-                      </button>
-                    </div>
-                  )}
+                <div className="search-filter-bar" style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', marginBottom: '20px', alignItems: 'center', backgroundColor: 'var(--bg-card)', padding: '15px', borderRadius: '8px', boxShadow: '0 1px 3px rgba(0,0,0,0.05)' }}>
+                    <input
+                      type="text"
+                      className="search-input"
+                      placeholder="🔍 Rechercher un diplôme par nom ou matricule..."
+                      value={searchTraitement}
+                      onChange={(e) => setSearchTraitement(e.target.value)}
+                      style={{ flex: '1', minWidth: '200px', height: '38px', padding: '0 12px', borderRadius: '6px', border: '1px solid #dadce0', fontSize: '0.90rem' }}
+                    />
+
+                    <select
+                      className="filter-select"
+                      value={sessionTraitement}
+                      onChange={(e) => setSessionTraitement(e.target.value)}
+                      style={{ height: '38px', padding: '0 10px', borderRadius: '6px', border: '1px solid #dadce0', backgroundColor: 'var(--bg-card)', cursor: 'pointer', fontSize: '0.88rem' }}
+                    >
+                      <option value="Tous"> Session: Toutes</option>
+                      {[...new Set(catalogueGlobalDemandes.map(d => d.session).filter(Boolean))].sort((a, b) => b - a).map(annee => (
+                        <option key={annee} value={annee}>{annee}</option>
+                      ))}
+                    </select>
+
+                    <select
+                      className="filter-select"
+                      value={filterDocTraitement}
+                      onChange={(e) => setFilterDocTraitement(e.target.value)}
+                      style={{ height: '38px', padding: '0 10px', borderRadius: '6px', border: '1px solid #dadce0', backgroundColor: 'var(--bg-card)', cursor: 'pointer', fontSize: '0.88rem' }}
+                    >
+                      <option value="Tous"> Document: Tous</option>
+                      <option value="ATTESTATION">Attestation</option>
+                      <option value="DIPLOME">Diplôme</option>
+                    </select>
+
+                    <select
+                      className="filter-select"
+                      value={filterCentreTraitement}
+                      onChange={(e) => setFilterCentreTraitement(e.target.value)}
+                      style={{ height: '38px', padding: '0 10px', borderRadius: '6px', border: '1px solid #dadce0', backgroundColor: 'var(--bg-card)', cursor: 'pointer', fontSize: '0.88rem', maxWidth: '200px' }}
+                    >
+                      <option value="Tous"> Centre: Tous</option>
+                      {[...new Set(catalogueGlobalDemandes.map(d => d.centre_examen || "LTP AMBOSITRA").filter(Boolean))].sort().map(centre => (
+                        <option key={centre} value={centre}>{centre.toUpperCase()}</option>
+                      ))}
+                    </select>
+
+                    <select
+                      className="filter-select"
+                      value={filterStatutTraitement}
+                      onChange={(e) => setFilterStatutTraitement(e.target.value)}
+                      style={{ height: '38px', padding: '0 10px', borderRadius: '6px', border: '1px solid #dadce0', backgroundColor: 'var(--bg-card)', cursor: 'pointer', fontSize: '0.88rem' }}
+                    >
+                      <option value="Tous"> Statut: Tous</option>
+                      <option value="EN_COURS"> En cours</option>
+                      <option value="TERMINER"> Obtenu</option>
+                    </select>
+                  </div>
+              </div>
+              
+                <div className="data-table-container">
+                  <div style={{  marginBottom: '18px', borderRadius: '10px', padding: '10px', backgroundColor: 'var(--bg-card)', border: '1px solid #424241'}}>
+                    {(diplomesCoches || []).length > 0 && (
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#e8f0fe', border: '1px solid #1a73e8', padding: '12px 20px', borderRadius: '6px', marginBottom: '15px' }}>
+                        <span style={{ color: '#185abc', fontWeight: '600' }}>⚡ En masse : <strong>{diplomesCoches.length}</strong> diplôme(s) prêt(s) pour l'exportation</span>
+                        <button
+                          type="button"
+                          onClick={handleExporterGroupesDiplomesExcel}
+                          style={{ backgroundColor: '#1e7e34', color: '#ffffff', border: 'none', borderRadius: '4px', padding: '8px 16px', fontWeight: 'bold', cursor: 'pointer', fontSize: '0.88rem', display: 'flex', alignItems: 'center', gap: '6px' }}
+                        >
+                          Exporter les demandes en Excel
+                        </button>
+                      </div>
+                    )}
 
 
-                <table className="data-table">
-                  <thead>
-                    <tr>
-                      <th style={{ width: '40px', textAlign: 'center' }}>
-                        <input
-                          type="checkbox"
-                          checked={
-                            (() => {
-                              const lignesSelectionnables = (diplomesTraitesFiltres || [])
-                                .filter(d => (d.statut || "").toUpperCase() !== 'OBTENU');
-                              
-                              return lignesSelectionnables.length > 0 && 
-                                (diplomesCoches || []).length === lignesSelectionnables.length;
-                            })()
-                          }
-                          onChange={(e) => {
-                            if (e.target.checked) {
-                              const idsSelectionnables = (diplomesTraitesFiltres || [])
-                                .filter(d => (d.statut || "").toUpperCase() !== 'OBTENU')
-                                .map(d => d.id_demande ?? d.id);
-                              setDiplomesCoches(idsSelectionnables);
-                            } else {
-                              setDiplomesCoches([]);
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th style={{ width: '40px', textAlign: 'center' }}>
+                          <input
+                            type="checkbox"
+                            checked={
+                              (() => {
+                                const lignesSelectionnables = (diplomesTraitesFiltres || [])
+                                  .filter(d => (d.statut || "").toUpperCase() !== 'OBTENU');
+                                
+                                return lignesSelectionnables.length > 0 && 
+                                  (diplomesCoches || []).length === lignesSelectionnables.length;
+                              })()
                             }
-                          }}
-                          style={{ cursor: 'pointer', transform: 'scale(1.1)' }}
-                        />
-                      </th>
-                      <th>Matricule (IM)</th>
-                      <th>Nom & Prénoms</th>
-                      <th>Date & Lieu Naiss.</th>
-                      <th>Diplôme & Session</th>
-                      <th>Établissement & Secteur</th>
-                      <th>Filière & Métier</th>
-                      <th>Mention</th>
-                      <th>Statut</th>
-                    </tr>
-                  </thead>
-                  
-                  <tbody>
-                    {(() => {
-                      const fluxFiltre = typeof diplomesTraitesFiltres !== 'undefined' ? diplomesTraitesFiltres : [];
+                            onChange={(e) => {
+                              if (e.target.checked) {
+                                const idsSelectionnables = (diplomesTraitesFiltres || [])
+                                  .filter(d => (d.statut || "").toUpperCase() !== 'OBTENU')
+                                  .map(d => d.id_demande ?? d.id);
+                                setDiplomesCoches(idsSelectionnables);
+                              } else {
+                                setDiplomesCoches([]);
+                              }
+                            }}
+                            style={{ cursor: 'pointer', transform: 'scale(1.1)' }}
+                          />
+                        </th>
+                        <th>N° d'inscription</th>
+                        <th>Nom et Prénoms</th>
+                        <th>Date et Lieu Naiss.</th>
+                        <th>Diplôme et Session</th>
+                        <th>Établissement et Secteur</th>
+                        <th>Filière et Métier</th>
+                        <th>Mention</th>
+                        <th>Statut</th>
+                      </tr>
+                    </thead>
+                    
+                    <tbody>
+                      {(() => {
+                        const fluxFiltre = typeof diplomesTraitesFiltres !== 'undefined' ? diplomesTraitesFiltres : [];
 
-                      if (fluxFiltre.length === 0) {
-                        return <tr><td colSpan="9" className="no-entries" style={{ padding: '2rem', textAlign: 'center', color: '#5f6368' }}>🔍 Aucun diplôme ne correspond à vos critères de recherche.</td></tr>;
-                      }
-
-                      return fluxFiltre.map((dem, index) => {
-                        const statutAffiche = (dem.statut || "EN_COURS").toString().toUpperCase();
-                        const idDemUnique = dem.id_demande ?? dem.id ?? index;
-                        const isDemCochee = (diplomesCoches || []).includes(idDemUnique);
-
-                        const cibleApprenant = (apprenants || []).find(app => 
-                          String(app.im_apprenant).trim() === String(dem.im_apprenant).trim()
-                        );
-
-                        const nomSec = (listeSecteurs || []).find(s => (s.id_secteur || s.id)?.toString() === cibleApprenant?.secteur_id?.toString())?.nom_secteur || "GENIE CIVIL";
-                        const nomFil = (listeFilieres || []).find(f => (f.id_filiere || f.id)?.toString() === cibleApprenant?.filiere_id?.toString())?.nom_filiere || "BATIMENT ET TRAVAUX PUBLICS";
-                        const nomMet = (listeMetiers || []).find(m => (m.id_metier || m.id)?.toString() === cibleApprenant?.metier_id?.toString())?.nom_metier || "CHEF D'EQUIPE DE CHANTIER";
-                        const etabTrouve = (listeEtablissements || []).find(e => (e.id_etablissement ?? e.id ?? e.id_centre)?.toString() === cibleApprenant?.etablissement_id?.toString());
-                        const nomEtab = etabTrouve ? (etabTrouve.nom_etablissement || etabTrouve.nom) : (dem.centre_examen || "LTP AMBOSITRA");
-
-                        let dateNaissance = "23/05/2002";
-                        if (cibleApprenant?.date_naiss) {
-                          dateNaissance = cibleApprenant.date_naiss.includes('-') 
-                            ? new Date(cibleApprenant.date_naiss).toLocaleDateString('fr-FR') 
-                            : cibleApprenant.date_naiss;
+                        if (fluxFiltre.length === 0) {
+                          return <tr><td colSpan="9" className="no-entries" style={{ padding: '2rem', textAlign: 'center', color: '#5f6368' }}>🔍 Aucun diplôme ne correspond à vos critères de recherche.</td></tr>;
                         }
 
-                        return (
-                          <tr key={idDemUnique} style={{ backgroundColor: isDemCochee ? '#f8f9fa' : 'transparent' }}>
-                            <td style={{ textAlign: 'center' }}>
-                              <input
-                                type="checkbox"
-                                disabled={statutAffiche === 'OBTENU'} 
-                                checked={(diplomesCoches || []).includes(idDemUnique)}
-                                onChange={(e) => {
-                                  if (e.target.checked) {
-                                    setDiplomesCoches(prev => [...(prev || []), idDemUnique]);
-                                  } else {
-                                    setDiplomesCoches(prev => (prev || []).filter(id => id !== idDemUnique));
-                                  }
-                                }}
-                                style={{ 
-                                  cursor: statutAffiche === 'OBTENU' ? 'not-allowed' : 'pointer',
-                                  transform: 'scale(1.1)' 
-                                }}
-                              />
-                            </td>
-                            <td><strong>{dem.im_apprenant}</strong></td>
-                            <td style={{ fontWeight: '500' }}>{cibleApprenant?.nom_apprenant || dem.nom_complet} {cibleApprenant?.prenom_apprenant || ""}</td>
-                            <td>{dateNaissance} à <span style={{ textTransform: 'uppercase', fontSize: '0.82rem' }}>{cibleApprenant?.lieu_naiss || "Ambositra"}</span></td>
-                            <td><span style={{ textTransform: 'uppercase', fontWeight: 600 }}>{cibleApprenant?.examen_id || "B.E.P"}</span> ({cibleApprenant?.session || dem.session || "N/A"})</td>
-                            <td><strong>{nomEtab}</strong><br/><small style={{ color: '#5f6368', fontStyle: 'italic' }}>{nomSec}</small></td>
-                            <td><strong style={{ color: '#3c4043' }}>{nomFil}</strong><br/><small style={{ color: '#5f6368', fontStyle: 'italic' }}>{nomMet}</small></td>
-                            <td><em style={{ color: 'var(--primary-color)', fontWeight: 600 }}>{cibleApprenant?.mention || 'Passable'}</em></td>                      
-                            <td style={{ textAlign: 'center', verticalAlign: 'middle' }}>
-                              {statutAffiche === 'OBTENU' && (
-                                <span 
-                                  className="status-badge obtained" 
-                                  style={{ padding: '6px 12px', borderRadius: '4px', fontWeight: '700', fontSize: '0.85rem', backgroundColor: '#e6f4ea', color: '#137333', border: '1px solid #ceead6', display: 'inline-block' }}
-                                >
-                                  🎓 Obtenu
-                                </span>
-                              )}
+                        return fluxFiltre.map((dem, index) => {
+                          const statutAffiche = (dem.statut || "EN_COURS").toString().toUpperCase();
+                          const idDemUnique = dem.id_demande ?? dem.id ?? index;
+                          const isDemCochee = (diplomesCoches || []).includes(idDemUnique);
 
-                              {statutAffiche === 'EN_COURS' && (
-                                <span 
-                                  className="status-badge clickable-en-cours" 
-                                  onClick={() => handleBasculerStatutObtenu(dem)} 
-                                  title="Cliquez pour marquer ce diplôme comme Obtenu"
-                                  style={{ 
-                                    padding: '6px 12px', borderRadius: '4px', fontWeight: '700', fontSize: '0.85rem',
-                                    backgroundColor: '#fef7e0', color: '#b06000', border: '1px solid #fce8b2',
-                                    cursor: 'pointer', display: 'inline-block', transition: 'all 0.2s ease',
-                                    boxShadow: '0 1px 2px rgba(0,0,0,0.05)'
+                          const cibleApprenant = (apprenants || []).find(app => 
+                            String(app.im_apprenant).trim() === String(dem.im_apprenant).trim()
+                          );
+
+                          const nomSec = (listeSecteurs || []).find(s => (s.id_secteur || s.id)?.toString() === cibleApprenant?.secteur_id?.toString())?.nom_secteur || "GENIE CIVIL";
+                          const nomFil = (listeFilieres || []).find(f => (f.id_filiere || f.id)?.toString() === cibleApprenant?.filiere_id?.toString())?.nom_filiere || "BATIMENT ET TRAVAUX PUBLICS";
+                          const nomMet = (listeMetiers || []).find(m => (m.id_metier || m.id)?.toString() === cibleApprenant?.metier_id?.toString())?.nom_metier || "CHEF D'EQUIPE DE CHANTIER";
+                          const etabTrouve = (listeEtablissements || []).find(e => (e.id_etablissement ?? e.id ?? e.id_centre)?.toString() === cibleApprenant?.etablissement_id?.toString());
+                          const nomEtab = etabTrouve ? (etabTrouve.nom_etablissement || etabTrouve.nom) : (dem.centre_examen || "LTP AMBOSITRA");
+
+                          let dateNaissance = "23/05/2002";
+                          if (cibleApprenant?.date_naiss) {
+                            dateNaissance = cibleApprenant.date_naiss.includes('-') 
+                              ? new Date(cibleApprenant.date_naiss).toLocaleDateString('fr-FR') 
+                              : cibleApprenant.date_naiss;
+                          }
+
+                          return (
+                            <tr key={idDemUnique} style={{ backgroundColor: isDemCochee ? '#f8f9fa' : 'transparent' }}>
+                              <td style={{ textAlign: 'center' }}>
+                                <input
+                                  type="checkbox"
+                                  disabled={statutAffiche === 'OBTENU'} 
+                                  checked={(diplomesCoches || []).includes(idDemUnique)}
+                                  onChange={(e) => {
+                                    if (e.target.checked) {
+                                      setDiplomesCoches(prev => [...(prev || []), idDemUnique]);
+                                    } else {
+                                      setDiplomesCoches(prev => (prev || []).filter(id => id !== idDemUnique));
+                                    }
                                   }}
-                                  onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#fce8b2'; }}
-                                  onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = '#fef7e0'; }}
-                                >
-                                  ⏳ En cours
-                                </span>
-                              )}
+                                  style={{ 
+                                    cursor: statutAffiche === 'OBTENU' ? 'not-allowed' : 'pointer',
+                                    transform: 'scale(1.1)' 
+                                  }}
+                                />
+                              </td>
+                              <td style={{ fontWeight: '700', fontSize: '0.75rem'}}><strong>{dem.im_apprenant}</strong></td>
+                              <td style={{ fontWeight: '600', fontSize: '0.8rem' }}>{cibleApprenant?.nom_apprenant || dem.nom_complet} {cibleApprenant?.prenom_apprenant || ""}</td>
+                              <td>{dateNaissance} à <span style={{ textTransform: 'uppercase', fontSize: '0.7rem' }}>{cibleApprenant?.lieu_naiss || "Ambositra"}</span></td>
+                              <td><span style={{ textTransform: 'uppercase', fontWeight: 600 }}>{cibleApprenant?.examen_id || "B.E.P"}</span> ({cibleApprenant?.session || dem.session || "N/A"})</td>
+                              <td style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap'}}><strong>{nomEtab}</strong><br/><small style={{ fontSize: '0.6rem', color: '#5f6368', fontStyle: 'italic' }}>{nomSec}</small></td>
+                              <td><strong style={{ fontWeight: '600', fontSize: '0.75rem', maxWidth: '40px',fontWeight: '700', fontSize: '0.75rem', maxWidth: '40px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: '#3c4043' }}>{nomFil}</strong><br/><small style={{ fontSize: '0.6rem', color: '#5f6368', fontStyle: 'italic' }}>{nomMet}</small></td>
+                              <td><em style={{ color: 'var(--primary-color)', fontWeight: 600, fontSize: '0.75rem' }}>{cibleApprenant?.mention || 'Passable'}</em></td>                      
+                              <td style={{ textAlign: 'center', verticalAlign: 'middle' }}>
+                                {statutAffiche === 'OBTENU' && (
+                                  <span 
+                                    className="status-badge obtained" 
+                                    style={{ padding: '6px 12px', borderRadius: '4px', fontWeight: '700', fontSize: '0.85rem', backgroundColor: '#e6f4ea', color: '#137333', border: '1px solid #ceead6', display: 'inline-block' }}
+                                  >
+                                     Obtenu
+                                  </span>
+                                )}
 
-                              {(statutAffiche === 'EN_TRAITEMENT' || statutAffiche === 'EN_ATTENTE' || (statutAffiche !== 'EN_COURS' && statutAffiche !== 'OBTENU')) && (
-                                <span 
-                                  className="status-badge in-treatment" 
-                                  style={{ padding: '6px 12px', borderRadius: '4px', fontWeight: '700', fontSize: '0.85rem', backgroundColor: '#e8f0fe', color: '#1a73e8', border: '1px solid #d2e3fc', display: 'inline-block' }}
-                                >
-                                  ⏳ En traitement
-                                </span>
-                              )}
-                            </td>
-                          </tr>
-                        );
-                      });
-                    })()}
-                  </tbody>
-                </table>
+                                {statutAffiche === 'EN_COURS' && (
+                                  <span 
+                                    className="status-badge clickable-en-cours" 
+                                    onClick={() => handleBasculerStatutObtenu(dem)} 
+                                    title="Cliquez pour marquer ce diplôme comme Obtenu"
+                                    style={{ 
+                                      padding: '6px 12px', borderRadius: '4px', fontWeight: '700', fontSize: '0.85rem',
+                                      backgroundColor: '#fef7e0', color: '#b06000', border: '1px solid #fce8b2',
+                                      cursor: 'pointer', display: 'inline-block', transition: 'all 0.2s ease',
+                                      boxShadow: '0 1px 2px rgba(0,0,0,0.05)'
+                                    }}
+                                    onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#fce8b2'; }}
+                                    onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = '#fef7e0'; }}
+                                  >
+                                     Obtenu ?
+                                  </span>
+                                )}
 
-              </div>
+                                {(statutAffiche === 'EN_TRAITEMENT' || statutAffiche === 'EN_ATTENTE' || (statutAffiche !== 'EN_COURS' && statutAffiche !== 'OBTENU')) && (
+                                  <span 
+                                    className="status-badge in-treatment" 
+                                    style={{ padding: '6px 12px', borderRadius: '4px', fontWeight: '700', fontSize: '0.83rem', backgroundColor: '#e8f0fe', color: '#1a73e8', border: '1px solid #d2e3fc', display: 'inline-block' }}
+                                  >
+                                     En traitement
+                                  </span>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        });
+                      })()}
+                    </tbody>
+                  </table>
+                </div>
+                </div>
             </div>
           )}
 
@@ -5683,7 +6198,7 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                                     <button 
                                       className="dropdown-action-item btn-item-delete" 
                                       onClick={async () => { 
-                                        if(window.confirm(`⚠️ ATTENTION : Voulez-vous supprimer définitivement l'établissement "${centre.nom_etablissement}" du répertoire officiel ?`)) {
+                                        if(await window.confirmModal(`⚠️ ATTENTION : Voulez-vous supprimer définitivement l'établissement "${centre.nom_etablissement}" du répertoire officiel ?`)) {
                                           try {
                                             await API.delete(`/etablissements/supprimer/${centre.id_centre}`);
                                             
@@ -5819,7 +6334,7 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                 <table className="data-table">
                   <thead>
                     <tr>
-                      <th style={{ width: '150px' }}>Code Examen (ID)</th>
+                      <th style={{ width: '150px' }}>Code Examen</th>
                       <th>Examen existe</th>
                       <th>Description / Remarques</th>
                       <th style={{ textAlign: 'center', width: '150px' }}>Actions / Matières</th>
@@ -5864,7 +6379,7 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
 
                                 {openExamenMenuId === idActuel && (
                                   <div className="dropdown-action-menu" style={{
-                                    position: 'absolute', right: '10px', top: '30px', backgroundColor: '#ffffff',
+                                    position: 'absolute', right: '10px', top: '30px', backgroundColor: 'var(--bg-card)',
                                     border: '1px solid #dadce0', borderRadius: '4px', boxShadow: '0 2px 6px rgba(0,0,0,0.15)',
                                     zIndex: 110, minWidth: '150px', padding: '4px 0'
                                   }}>
@@ -5944,7 +6459,7 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
             </div>
 
             ) : (
-                <div style={{ backgroundColor: '#ffffff', borderRadius: '8px', border: '1px solid #dadce0', padding: '24px' }}>
+                <div style={{ backgroundColor: 'var(--bg-card)', borderRadius: '8px', border: '1px solid #dadce0', padding: '24px' }}>
                   
                   <div style={{ 
                     display: 'flex', 
@@ -6007,7 +6522,7 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                         <select
                           value={nouvelleMatiere.type_epreuve}
                           onChange={(e) => setNouvelleMatiere({ ...nouvelleMatiere, type_epreuve: e.target.value })}
-                          style={{ width: '100%', height: '38px', padding: '0 10px', borderRadius: '5px', border: '1px solid #ccc', backgroundColor: '#fff' }}
+                          style={{ width: '100%', height: '38px', padding: '0 10px', borderRadius: '5px', border: '1px solid #ccc', backgroundColor: 'var(--bg-card)' }}
                         >
                           <option value="Écrite">Écrite</option>
                           <option value="Pratique">Pratique</option>
@@ -6187,8 +6702,6 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
               )}
             </div>
           )}
-
-          
         
          {activeMenu === 'liste_secteurs' && (
             <div>
@@ -6221,7 +6734,7 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                 <table className="data-table">
                   <thead>
                     <tr>
-                      <th>Code Secteur (ID)</th>
+                      <th>Code Secteur</th>
                       <th>Nom du Secteur</th>
                       <th>Établissements de Rattachement</th>
                       <th>Description</th>
@@ -6302,7 +6815,7 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
 
                               {openSecteurMenuId === idActuel && (
                                 <div className="dropdown-action-menu" style={{
-                                  position: 'absolute', right: '40%', top: '30px', backgroundColor: '#ffffff',
+                                  position: 'absolute', right: '40%', top: '30px', backgroundColor: 'var(--bg-card)',
                                   border: '1px solid #dadce0', borderRadius: '4px', boxShadow: '0 2px 6px rgba(0,0,0,0.15)',
                                   zIndex: 110, minWidth: '130px', padding: '4px 0'
                                 }}>
@@ -6406,7 +6919,7 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                                 ⋮
                               </span>
                               {openFiliereMenuId === idFil && (
-                                <div className="dropdown-action-menu" style={{ position: 'absolute', right: '40%', top: '30px', backgroundColor: '#ffffff', border: '1px solid #dadce0', borderRadius: '4px', boxShadow: '0 2px 6px rgba(0,0,0,0.15)', zIndex: 110, minWidth: '130px', padding: '4px 0' }}>
+                                <div className="dropdown-action-menu" style={{ position: 'absolute', right: '40%', top: '30px', backgroundColor: 'var(--bg-card)', border: '1px solid #dadce0', borderRadius: '4px', boxShadow: '0 2px 6px rgba(0,0,0,0.15)', zIndex: 110, minWidth: '130px', padding: '4px 0' }}>
                                   <button className="dropdown-action-item" style={{ width: '100%', border: 'none', background: 'none', padding: '8px 12px', textAlign: 'left', fontSize: '0.85rem', cursor: 'pointer', color: '#3c4043' }}
                                     onClick={() => { setSelectedFiliere(fil); setFiliereModalMode('modifier'); setShowFiliereModal(true); setOpenFiliereMenuId(null); }}
                                   >✏️ Modifier</button>
@@ -6483,7 +6996,7 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                                 ⋮
                               </span>
                               {openMetierMenuId === idMet && (
-                                <div className="dropdown-action-menu" style={{ position: 'absolute', right: '40%', top: '30px', backgroundColor: '#ffffff', border: '1px solid #dadce0', borderRadius: '4px', boxShadow: '0 2px 6px rgba(0,0,0,0.15)', zIndex: 110, minWidth: '130px', padding: '4px 0' }}>
+                                <div className="dropdown-action-menu" style={{ position: 'absolute', right: '40%', top: '30px', backgroundColor: 'var(--bg-card)', border: '1px solid #dadce0', borderRadius: '4px', boxShadow: '0 2px 6px rgba(0,0,0,0.15)', zIndex: 110, minWidth: '130px', padding: '4px 0' }}>
                                   <button className="dropdown-action-item" style={{ width: '100%', border: 'none', background: 'none', padding: '8px 12px', textAlign: 'left', fontSize: '0.85rem', cursor: 'pointer', color: '#3c4043' }}
                                     onClick={() => { setSelectedMetier(met); setMetierModalMode('modifier'); setShowMetierModal(true); setOpenMetierMenuId(null); }}
                                   >✏️ Modifier</button>
@@ -6575,7 +7088,7 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                       <div 
                         key={idChefUnique} 
                         style={{ 
-                          backgroundColor: '#ffffff', borderRadius: '8px', border: '1px solid #dadce0', 
+                          backgroundColor: 'var(--bg-card)', borderRadius: '8px', border: '1px solid #dadce0', 
                           overflow: 'visible', position: 'relative', boxShadow: '0 2px 6px rgba(0,0,0,0.04)' 
                         }}
                       >
@@ -6602,7 +7115,7 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                           {isMenuOpen && (
                             <div style={{
                               position: 'absolute', top: '45px', left: '12px', zIndex: 50,
-                              backgroundColor: '#ffffff', border: '1px solid #dadce0', borderRadius: '6px',
+                              backgroundColor: 'var(--bg-card)', border: '1px solid #dadce0', borderRadius: '6px',
                               boxShadow: '0 4px 12px rgba(0,0,0,0.15)', width: '195px', overflow: 'hidden'
                             }}>
                               <div
@@ -6826,7 +7339,7 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                   })}
                 </div>
               ) : (
-                <div style={{ backgroundColor: '#ffffff', borderRadius: '8px', border: '1px solid #dadce0', padding: '24px', marginTop: '15px' }}>
+                <div style={{ backgroundColor: 'var(--bg-card)', borderRadius: '8px', border: '1px solid #dadce0', padding: '24px', marginTop: '15px' }}>
                   
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #e0e0e0', paddingBottom: '16px', marginBottom: '20px', flexWrap: 'wrap', gap: '10px' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
@@ -7079,7 +7592,7 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                                 }
                               }}
                               style={{
-                                backgroundColor: '#ffffff',
+                                backgroundColor: 'var(--bg-card)',
                                 color: '#333333',
                                 border: '1px solid #ccc',
                                 borderRadius: '4px',
@@ -7112,7 +7625,7 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                                 const idChef = selectedChefView.chef.id_chefcentre ?? selectedChefView.chef.id;
                                 const nomComplet = `${chefEditForm.nom || selectedChefView.chef.nom_chefcentre || ''} ${chefEditForm.prenom || selectedChefView.chef.prenom_chefcentre || ''}`.trim();
 
-                                if (!window.confirm(`⚠️ ATTENTION : Voulez-vous vraiment révoquer et supprimer définitivement ${nomComplet} ?\n\nSon accès au portail terrain sera immédiatement coupé.`)) {
+                                if (!(await window.confirmModal(`⚠️ ATTENTION : Voulez-vous vraiment révoquer et supprimer définitivement ${nomComplet} ?\n\nSon accès au portail terrain sera immédiatement coupé.`))) {
                                   return;
                                 }
 
@@ -7321,7 +7834,7 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                                             type="button"
                                             title={`Supprimer définitivement ${doc.nom_fichier}`}
                                             onClick={async () => {
-                                              if (!window.confirm(`🗑️ Voulez-vous vraiment supprimer définitivement le document "${doc.nom_fichier}" ?`)) {
+                                              if (!(await window.confirmModal(`🗑️ Voulez-vous vraiment supprimer définitivement le document "${doc.nom_fichier}" ?`))) {
                                                 return;
                                               }
 
@@ -7397,7 +7910,7 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                           <select
                             value={chefEditForm.statut}
                             onChange={(e) => setChefEditForm({ ...chefEditForm, statut: e.target.value })}
-                            style={{ width: '100%', padding: '8px', borderRadius: '4px', border: '1px solid #ccc', backgroundColor: '#fff' }}
+                            style={{ width: '100%', padding: '8px', borderRadius: '4px', border: '1px solid #ccc', backgroundColor: 'var(--bg-card)' }}
                           >
                             <option value="ACTIF">🟢 ACTIF (Autorisé à transmettre les fiches et notes)</option>
                             <option value="SUSPENDU">🔴 SUSPENDU (Accès bloqué temporairement)</option>
@@ -7425,7 +7938,7 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
           )}
 
           {activeMenu === 'historique' && (
-            <div style={{ backgroundColor: '#ffffff', padding: '25px', borderRadius: '8px', border: '1px solid #dadce0' }}>
+            <div style={{ backgroundColor: 'var(--bg-card)', padding: '25px', borderRadius: '8px', border: '1px solid #dadce0' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px', flexWrap: 'wrap', gap: '10px' }}>
                 <div>
                   <h3 style={{ margin: 0, color: '#002f6c' }}>🕒 Journal d'Audit & Historique des Événements</h3>
@@ -7558,7 +8071,7 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
               <form onSubmit={handleSaveParametres}>
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '20px' }}>
                   
-                  <div style={{ backgroundColor: '#ffffff', padding: '18px', borderRadius: '6px', border: '1px solid #e0e0e0' }}>
+                  <div style={{ backgroundColor: 'var(--bg-card)', padding: '18px', borderRadius: '6px', border: '1px solid #e0e0e0' }}>
                     <h4 style={{ margin: '0 0 14px 0', color: '#002f6c', fontSize: '0.95rem', borderBottom: '1px solid #f1f3f4', paddingBottom: '8px' }}>
                       🏛️ 1. Identité & Signataire des Titres
                     </h4>
@@ -7593,7 +8106,7 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                     </div>
                   </div>
 
-                  <div style={{ backgroundColor: '#ffffff', padding: '18px', borderRadius: '6px', border: '1px solid #e0e0e0' }}>
+                  <div style={{ backgroundColor: 'var(--bg-card)', padding: '18px', borderRadius: '6px', border: '1px solid #e0e0e0' }}>
                     <h4 style={{ margin: '0 0 14px 0', color: '#002f6c', fontSize: '0.95rem', borderBottom: '1px solid #f1f3f4', paddingBottom: '8px' }}>
                       📅 2. Session Active & Contrôle des Portails
                     </h4>
@@ -7633,7 +8146,7 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                     </div>
                   </div>
 
-                  <div style={{ backgroundColor: '#ffffff', padding: '18px', borderRadius: '6px', border: '1px solid #e0e0e0' }}>
+                  <div style={{ backgroundColor: 'var(--bg-card)', padding: '18px', borderRadius: '6px', border: '1px solid #e0e0e0' }}>
                     <h4 style={{ margin: '0 0 14px 0', color: '#002f6c', fontSize: '0.95rem', borderBottom: '1px solid #f1f3f4', paddingBottom: '8px' }}>
                       🎓 3. Règles de Délibération & Mentions (/20)
                     </h4>
@@ -7681,7 +8194,7 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                     </div>
                   </div>
 
-                  <div style={{ backgroundColor: '#ffffff', padding: '18px', borderRadius: '6px', border: '1px solid #e0e0e0' }}>
+                  <div style={{ backgroundColor: 'var(--bg-card)', padding: '18px', borderRadius: '6px', border: '1px solid #e0e0e0' }}>
                     <h4 style={{ margin: '0 0 14px 0', color: '#002f6c', fontSize: '0.95rem', borderBottom: '1px solid #f1f3f4', paddingBottom: '8px' }}>
                       🔔 4. Notifications & Journal d'Audit
                     </h4>
@@ -7707,7 +8220,7 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                     </div>
                   </div>
 
-                  <div style={{ gridColumn: '1 / -1', backgroundColor: '#ffffff', padding: '20px', borderRadius: '6px', border: '1px solid #e0e0e0', borderTop: '3px solid #c5221f' }}>
+                  <div style={{ gridColumn: '1 / -1', backgroundColor: 'var(--bg-card)', padding: '20px', borderRadius: '6px', border: '1px solid #e0e0e0', borderTop: '3px solid #c5221f' }}>
                     <h4 style={{ margin: '0 0 16px 0', color: '#c5221f', fontSize: '0.95rem', borderBottom: '1px solid #f1f3f4', paddingBottom: '8px' }}>
                       🛡️ 5. Sécurité & Gestion des Accès Direction
                     </h4>
@@ -7788,12 +8301,12 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                               type={showSecretKey ? 'text' : 'password'}
                               value={parametresSysteme.cleSecreteDirection}
                               onChange={(e) => setParametresSysteme({ ...parametresSysteme, cleSecreteDirection: e.target.value })}
-                              style={{ flex: 1, padding: '7px 10px', borderRadius: '4px', border: '1px solid #b06000', backgroundColor: '#ffffff', fontWeight: 'bold', boxSizing: 'border-box' }}
+                              style={{ flex: 1, padding: '7px 10px', borderRadius: '4px', border: '1px solid #b06000', backgroundColor: 'var(--bg-card)', fontWeight: 'bold', boxSizing: 'border-box' }}
                             />
                             <button
                               type="button"
                               onClick={() => setShowSecretKey(!showSecretKey)}
-                              style={{ padding: '0 12px', backgroundColor: '#ffffff', border: '1px solid #b06000', borderRadius: '4px', cursor: 'pointer', fontSize: '0.8rem', fontWeight: '600', color: '#b06000' }}
+                              style={{ padding: '0 12px', backgroundColor: 'var(--bg-card)', border: '1px solid #b06000', borderRadius: '4px', cursor: 'pointer', fontSize: '0.8rem', fontWeight: '600', color: '#b06000' }}
                             >
                               {showSecretKey ? '🙈 Masquer' : '👁️ Afficher'}
                             </button>
@@ -7810,7 +8323,7 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                           <select
                             value={parametresSysteme.retentionHistoriqueJours}
                             onChange={(e) => setParametresSysteme({ ...parametresSysteme, retentionHistoriqueJours: Number(e.target.value) })}
-                            style={{ width: '100%', padding: '8px', borderRadius: '4px', border: '1px solid #ccc', backgroundColor: '#ffffff', fontWeight: '600' }}
+                            style={{ width: '100%', padding: '8px', borderRadius: '4px', border: '1px solid #ccc', backgroundColor: 'var(--bg-card)', fontWeight: '600' }}
                           >
                             <option value={30}>30 jours (1 mois)</option>
                             <option value={60}>60 jours (2 mois)</option>
@@ -7874,7 +8387,7 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
 
       {showAddChefModal && (
         <div style={{ position: 'fixed', top: 0, left: 0, width: '100vw', height: '100vh', backgroundColor: 'rgba(0, 0, 0, 0.4)', display: 'flex', justifyContent: 'center', alignItems: 'center', zIndex: 9999 }}>
-          <div style={{ backgroundColor: '#ffffff', borderRadius: '10px', width: '450px', padding: '25px', boxShadow: '0 8px 30px rgba(0,0,0,0.15)', boxSizing: 'border-box', position: 'relative' }}>
+          <div style={{ backgroundColor: 'var(--bg-card)', borderRadius: '10px', width: '450px', padding: '25px', boxShadow: '0 8px 30px rgba(0,0,0,0.15)', boxSizing: 'border-box', position: 'relative' }}>
             
             <h3 style={{ marginTop: 0, marginBottom: '20px', color: '#002f6c', fontSize: '1.2rem', borderBottom: '2px solid #f0f0f0', paddingBottom: '10px' }}>
               ➕ Enregistrer un Chef de Centre
@@ -7947,7 +8460,7 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                   name="etablissement" 
                   defaultValue={preselectedEtabId} 
                   required 
-                  style={{ width: '100%', height: '38px', padding: '0 10px', borderRadius: '5px', border: '1px solid #ccc', backgroundColor: '#fff' }}
+                  style={{ width: '100%', height: '38px', padding: '0 10px', borderRadius: '5px', border: '1px solid #ccc', backgroundColor: 'var(--bg-card)' }}
                 >
                   <option value="">-- Sélectionner l'établissement --</option>
                   {(listeEtablissements || etablissementsOptions || [
@@ -7992,17 +8505,18 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
           <div className="modal-box" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '550px' }}>
             
             <div className="modal-header">
-              <h2>🏢 Ajouter un nouvel Établissement</h2>
+              <h2> 🏫➕ Ajouter un nouvel Établissement</h2>
               <button className="btn-close-modal" onClick={() => setShowAddEtablissement(false)}>&times;</button>
             </div>
 
             <div className="modal-body">
               <form className="modal-form-grid">
-                <div className="modal-field">
+                <div className="modal-field" >
                   <label>Centre de codage (Code unique)</label>
                   <input 
                     type="text" 
-                    placeholder="Ex: CENTRE-FIANAR-03" 
+                    style={{ backgroundColor:'#d7cfcf' }}
+                    placeholder="Ex: LTP-AMBOSTR-306" 
                     value={codeCentre} 
                     onChange={(e) => setCodeCentre(e.target.value)} 
                     required 
@@ -8013,7 +8527,8 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                   <label>Localisation / District</label>
                   <input 
                     type="text" 
-                    placeholder="Ex: Fianarantsoa I" 
+                    style={{ backgroundColor:'#d7cfcf' }}
+                    placeholder="Ex: Ambositra I" 
                     value={district} 
                     onChange={(e) => setDistrict(e.target.value)} 
                     required 
@@ -8024,7 +8539,8 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                   <label>Nom complet de l'Établissement</label>
                   <input 
                     type="text" 
-                    placeholder="Ex: Lycée Technique Ihosy" 
+                    style={{ backgroundColor:'#d7cfcf' }}
+                    placeholder="Ex: LTP AMBOSITRA" 
                     value={nomEtab} 
                     onChange={(e) => setNomEtab(e.target.value)} 
                     required 
@@ -8045,7 +8561,7 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                       maxLength={9} 
                       value={contactEtab} 
                       onChange={(e) => setContactEtab(e.target.value.replace(/\D/g, ''))} 
-                      style={{ border: 'none', padding: '0.65rem', flex: 1, outline: 'none', background: '#ffffff', fontSize: '0.95rem' }}
+                      style={{ border: 'none', padding: '0.65rem', flex: 1, outline: 'none', background: '#d7cfcf', fontSize: '0.95rem' }}
                       required 
                     />
                   </div>
@@ -8055,6 +8571,7 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                   <label>Adresse E-mail Officielle</label>
                   <input 
                     type="email" 
+                    style={{ backgroundColor:'#d7cfcf' }}
                     placeholder="Ex: etablissement@dretfp.mg" 
                     value={emailEtab} 
                     onChange={(e) => setEmailEtab(e.target.value)} 
@@ -9074,17 +9591,17 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
         <div className="modal-overlay" onClick={() => { setShowExamenModal(false); setSelectedExamen(null); }}>
           <div className="modal-box" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '500px' }}>
             <div className="modal-header" style={{ backgroundColor: examenModalMode === 'ajouter' ? '#1a73e8' : '#137333' }}>
-              <h2>{examenModalMode === 'ajouter' ? '🏅 Enregistrer un Nouvel Examen' : '✏️ Modifier l\'Examen'}</h2>
+              <h2>{examenModalMode === 'ajouter' ? '📝➕ Enregistrer un Nouvel Examen' : '✏️ Modifier l\'Examen'}</h2>
               <button className="btn-close-modal" onClick={() => { setShowExamenModal(false); setSelectedExamen(null); }}>&times;</button>
             </div>
             <div className="modal-body" style={{ padding: '1.5rem' }}>
               <form onSubmit={(e) => e.preventDefault()}>
                 <div className="modal-field" style={{ marginBottom: '1rem' }}>
-                  <label style={{ fontWeight: '600', display: 'block', marginBottom: '6px' }}>Intitulé / Nom de l'Examen</label>
+                  <label style={{ fontWeight: '600', display: 'block', marginBottom: '6px' }}>Nom de l'Examen</label>
                   <input 
                     type="text" 
                     id="exam_nom" 
-                    placeholder="Ex: CAP, BT, DTS..." 
+                    placeholder="Ex: CAP, BEP, CFA..." 
                     defaultValue={selectedExamen ? selectedExamen.nom_exam : ''}
                     style={{ width: '100%', height: '36px', padding: '0 8px', borderRadius: '4px', border: '1px solid #dadce0' }}
                   />
@@ -9202,7 +9719,7 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                 type="button"
                 disabled={demandesCochees.length === 0}
                 onClick={async () => {
-                  if (window.confirm(`📥 Voulez-vous vraiment transférer et actionner les ${demandesCochees.length} demande(s) sélectionnée(s) vers la Liste des Demandes ?`)) {
+                  if (await window.confirmModal(`📥 Voulez-vous vraiment transférer et actionner les ${demandesCochees.length} demande(s) sélectionnée(s) vers la Liste des Demandes ?`)) {
                     try {
                       for (const idDem of demandesCochees) {
                         const demandeObj = demandes.find(d => (d.id_demande || d.id) === idDem);

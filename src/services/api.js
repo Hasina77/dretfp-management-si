@@ -1,32 +1,36 @@
 import axios from 'axios';
 
+const estEnLocal =
+  window.location.hostname === 'localhost' ||
+  window.location.hostname === '127.0.0.1';
+
 const API = axios.create({
-  baseURL: 'https://purplish-smother-germicide.ngrok-free.dev/api',  
+  baseURL: estEnLocal
+    ? 'http://localhost:8000/api'
+    : 'https://ngrok-free.dev',
   headers: {
-    'Content-Type': 'application/json'
-  }
+    'Content-Type': 'application/json',
+  },
 });
 
-API.interceptors.request.use((config) => {
-  const token = localStorage.getItem('dretfp_token');
-  if (token) {
-    config.headers.Authorization = `Bearer ${token}`;
-  }
-  
-  config.headers['ngrok-skip-browser-warning'] = 'true';
-  
-  return config;
-}, (error) => {
-  return Promise.reject(error);
-});
+API.interceptors.request.use(
+  (config) => {
+    const token = localStorage.getItem('dretfp_token');
+    if (token) {
+      config.headers.Authorization = `Bearer ${token}`;
+    }
+    config.headers['ngrok-skip-browser-warning'] = 'true';
+    return config;
+  },
+  (error) => Promise.reject(error)
+);
 
 API.interceptors.response.use(
-  async (response) => {
+  (response) => {
     const method = response.config.method?.toUpperCase();
     const url = response.config.url || '';
 
     if (['POST', 'PUT', 'DELETE'].includes(method) && !url.includes('/historique/ajouter')) {
-      
       let actionLibelle = "Opération système";
       let detailsAction = `Route exécutée : ${method} ${url}`;
 
@@ -55,30 +59,30 @@ API.interceptors.response.use(
 
       const roleActuel = localStorage.getItem('user_role') || 'USAGER_PUBLIC';
       const centreId = localStorage.getItem('centre_affectation');
-      const acteurNom = roleActuel === 'ADMIN_DRETFP' 
-        ? 'Administration DRETFP' 
-        : (centreId ? `Chef de Centre (ID: ${centreId})` : 'Demandeur / Visiteur');
+      const acteurNom =
+        roleActuel === 'ADMIN_DRETFP'
+          ? 'Administration DRETFP'
+          : centreId
+          ? `Chef de Centre (ID: ${centreId})`
+          : 'Demandeur / Visiteur';
 
-      try {
-        await axios.post(`${API.defaults.baseURL}/historique/ajouter`, {
-          acteur: acteurNom,
-          role_acteur: roleActuel,
-          action_effectuee: actionLibelle,
-          details: detailsAction
-        }, {
-          headers: { 'ngrok-skip-browser-warning': 'true' }
-        });
-      } catch (logErr) {
-        console.warn("Journalisation silencieuse ignorée :", logErr);
-      }
+      axios
+        .post(
+          `${API.defaults.baseURL}/historique/ajouter`,
+          {
+            acteur: acteurNom,
+            role_acteur: roleActuel,
+            action_effectuee: actionLibelle,
+            details: detailsAction,
+          },
+          { headers: { 'ngrok-skip-browser-warning': 'true' } }
+        )
+        .catch(() => {});
     }
 
     return response;
   },
-  (error) => {
-    return Promise.reject(error);
-  }
+  (error) => Promise.reject(error)
 );
 
 export default API;
-

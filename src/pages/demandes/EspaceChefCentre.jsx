@@ -11,13 +11,15 @@ const EspaceChefCentre = () => {
   const [listeApprenants, setListeApprenants] = useState([]);
   const [loading, setLoading] = useState(false);
 
+  const [theme, setTheme] = useState(() => localStorage.getItem('dretfp_theme') || 'light');
+
   const [listeEtablissements, setListeEtablissements] = useState([]);
   const [listeSecteurs, setListeSecteurs] = useState([]);
   const [listeFilieres, setListeFilieres] = useState([]);
   const [listeMetiers, setListeMetiers] = useState([]);
   const [listeExamens, setListeExamens] = useState([]);
 
-  const idEtablissementChef = localStorage.getItem('centre_affectation'); 
+  const idEtablissementChef = localStorage.getItem('centre_affectation');
   const userRole = localStorage.getItem('user_role');
   const token = localStorage.getItem('dretfp_token');
 
@@ -27,6 +29,26 @@ const EspaceChefCentre = () => {
 
   const idEtabConnecte = localStorage.getItem('centre_affectation') || localStorage.getItem('id_etablissement') || '';
   const usernameChefConnecte = localStorage.getItem('user_username') || localStorage.getItem('username') || 'chef_terrain';
+
+  const [nouveauCandidat, setNouveauCandidat] = useState({
+    im_apprenant: '',
+    nom_apprenant: '',
+    prenom_apprenant: '',
+    date_naiss: '2004-01-01',
+    lieu_naiss: '',
+    examen_id: '',
+    secteur_id: '',
+    filiere_id: '',
+    metier_id: '',
+    session: new Date().getFullYear(),
+  });
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme);
+    localStorage.setItem('dretfp_theme', theme);
+  }, [theme]);
+
+  const toggleTheme = () => setTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
 
   const chargerMesDocuments = async () => {
     if (!idEtabConnecte) return;
@@ -38,58 +60,9 @@ const EspaceChefCentre = () => {
     }
   };
 
-    useEffect(() => {
-      chargerMesDocuments();
-    }, [idEtabConnecte]);
-
-  const handleEnvoyerDocumentOfficiel = async (e) => {
-    e.preventDefault();
-    if (!fichierDocument) {
-      alert("⚠️ Veuillez sélectionner un fichier (Excel, Word ou PDF) avant d'envoyer.");
-      return;
-    }
-
-    const idEtabNum = parseInt(idEtabConnecte, 10);
-    if (isNaN(idEtabNum) || idEtabNum <= 0) {
-      alert("❌ Identifiant d'établissement introuvable ou invalide. Veuillez vous déconnecter et vous reconnecter.");
-      return;
-    }
-
-    setEnvoiDocLoading(true);
-    const formData = new FormData();
-    formData.append('id_etablissement', idEtabNum.toString());
-    formData.append('chef_username', usernameChefConnecte || 'chef_terrain');
-    formData.append('fichier', fichierDocument);
-
-    try {
-      await API.post('/chefs-centre/envoyer-document', formData, {
-        headers: {
-          'Content-Type': 'multipart/form-data'
-        }
-      });
-
-      alert(`✅ Le document "${fichierDocument.name}" a été transmis avec succès à la DRETFP !`);
-      setFichierDocument(null);
-      e.target.reset();
-      chargerMesDocuments();
-    } catch (err) {
-      console.error("Erreur détaillée lors de l'envoi :", err.response?.data || err);
-      
-      const detailErreur = err.response?.data?.detail;
-      let messageAffiche = "❌ Échec de l'envoi du document.";
-
-      if (typeof detailErreur === 'string') {
-        messageAffiche = detailErreur;
-      } else if (Array.isArray(detailErreur)) {
-        messageAffiche = detailErreur.map((d) => `${d.loc?.join('.')} : ${d.msg}`).join('\n');
-      }
-
-      alert(messageAffiche);
-    } finally {
-      setEnvoiDocLoading(false);
-    }
-  };
-
+  useEffect(() => {
+    chargerMesDocuments();
+  }, [idEtabConnecte]);
 
   useEffect(() => {
     if (!token) {
@@ -130,502 +103,814 @@ const EspaceChefCentre = () => {
     }
   }, [isAuthorized]);
 
-  const handleLectureExcel = (e) => {
-    const files = e.target.files;
-    if (!files || files.length === 0) return;
-    const file = files[0];
+  const etabActuel = listeEtablissements.find(
+    (e) => Number(e.id_etablissement ?? e.id ?? e.id_centre) === Number(idEtabConnecte)
+  );
+  const nomCentreAffiche =
+    etabActuel?.nom_etablissement || etabActuel?.nom || `Centre N° ${idEtabConnecte || 'Régional'}`;
 
-    const reader = new FileReader();
-    reader.onload = (evt) => {
-      const data = new Uint8Array(evt.target.result);
-      const workbook = XLSX.read(data, { type: 'array' });
-      const feuille = workbook.Sheets[workbook.SheetNames[0]];
-      const lignes = XLSX.utils.sheet_to_json(feuille);
-      
-      const lignesFormatees = lignes.map(row => ({
-        ...row,
-        etablissement_id: parseInt(idEtablissementChef, 10),
-        progression: "EN_ATTENTE_VALIDATION" 
-      }));
-      setListeApprenants(lignesFormatees);
+  const handleTelechargerModeleExcel = () => {
+    const modeleLignes = [
+      {
+        'Matricule (IM)': '1CA-0001-DRT',
+        'Nom': 'RAKOTO',
+        'Prénoms': 'Jean Pierre',
+        'Date de Naissance': '15/05/2004',
+        'Lieu de Naissance': 'Ambositra',
+        'Examen': listeExamens[0]?.nom_exam || listeExamens[0]?.nom_examen || 'CAP',
+        'Secteur': listeSecteurs[0]?.nom_secteur || 'BTP',
+        'Filière': listeFilieres[0]?.nom_filiere || 'Génie Civil',
+        'Métier': listeMetiers[0]?.nom_metier || 'Maçonnerie',
+        'Session': new Date().getFullYear(),
+      },
+    ];
+    const ws = XLSX.utils.json_to_sheet(modeleLignes);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Candidats_Session');
+    XLSX.writeFile(wb, `Modele_Candidats_${nomCentreAffiche.replace(/\s+/g, '_')}.xlsx`);
+  };
+
+  const handleAjouterCandidatListe = (e) => {
+    e.preventDefault();
+    const imPropre = nouveauCandidat.im_apprenant.trim().toUpperCase();
+    const patternMatricule = /^.{3}-\d{4}-.{3}$/;
+
+    if (!patternMatricule.test(imPropre)) {
+      alert("❌ Format de matricule invalide. Structure exigée : XXX-0000-XXX (Ex : 1CA-0001-DRT).");
+      return;
+    }
+
+    if (listeApprenants.some((a) => a.im_apprenant === imPropre)) {
+      alert(`⚠️ Le matricule ${imPropre} est déjà présent dans votre liste en attente d'envoi.`);
+      return;
+    }
+
+    const candidatPret = {
+      im_apprenant: imPropre,
+      nom_apprenant: nouveauCandidat.nom_apprenant.trim().toUpperCase(),
+      prenom_apprenant: nouveauCandidat.prenom_apprenant.trim(),
+      date_naiss: nouveauCandidat.date_naiss || '2000-01-01',
+      lieu_naiss: nouveauCandidat.lieu_naiss.trim().toUpperCase() || 'AMBOSITRA',
+      examen_id: String(nouveauCandidat.examen_id || listeExamens[0]?.id_examen || '1'),
+      etablissement_id: parseInt(idEtabConnecte, 10) || 1,
+      secteur_id: parseInt(nouveauCandidat.secteur_id, 10) || 1,
+      filiere_id: parseInt(nouveauCandidat.filiere_id, 10) || 1,
+      metier_id: parseInt(nouveauCandidat.metier_id, 10) || 1,
+      session: parseInt(nouveauCandidat.session, 10) || new Date().getFullYear(),
+      mention: '',
+      progression: 'EN_ATTENTE_VALIDATION',
     };
-    reader.readAsArrayBuffer(file);
+
+    setListeApprenants((prev) => [...prev, candidatPret]);
+    setNouveauCandidat((prev) => ({
+      ...prev,
+      im_apprenant: '',
+      nom_apprenant: '',
+      prenom_apprenant: '',
+      lieu_naiss: '',
+    }));
+  };
+
+  const handleSupprimerCandidatListe = (im) => {
+    setListeApprenants((prev) => prev.filter((c) => c.im_apprenant !== im));
   };
 
   const handleTransmettreADistance = async () => {
     if (listeApprenants.length === 0) {
-      alert("⚠️ Votre liste est vide. Veuillez saisir des données avant d'envoyer.");
+      alert("⚠️ Votre liste est vide. Veuillez ajouter au moins un candidat avant d'envoyer.");
       return;
     }
     setLoading(true);
     try {
       await API.post('/apprenants/import-bulk', { apprenants: listeApprenants });
-      alert("🚀 Succès ! Les fiches candidats ont été transmises à distance. En attente de validation par l'administration.");
+      alert(`✅ Succès ! ${listeApprenants.length} fiche(s) candidat(s) transmise(s) à la DRETFP Amoron'i Mania.`);
       setListeApprenants([]);
       setModeSaisie('');
     } catch (err) {
-      alert("❌ Échec de transmission. Vérifiez la connexion avec la DRETFP.");
+      alert(err.response?.data?.detail || "❌ Échec de transmission. Vérifiez la connexion avec la DRETFP.");
     } finally {
       setLoading(false);
     }
   };
 
-  if (!isAuthorized) {
-    return (
-      <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '100vh', fontFamily: "'Poppins', sans-serif", backgroundColor: '#f8f9fa' }}>
-        <div style={{ textAlign: 'center', color: '#002f6c' }}>
-          <h3>🔒 Vérification des privilèges de sécurité en cours...</h3>
-        </div>
-      </div>
-    );
-  }
-
-  const handleDeconnexionChef = async () => {
-    if (!window.confirm("Voulez-vous vraiment vous déconnecter du portail Chef de Centre ?")) {
+  const handleEnvoyerDocumentOfficiel = async (e) => {
+    e.preventDefault();
+    if (!fichierDocument) {
+      alert("⚠️ Veuillez sélectionner un fichier (Excel, Word ou PDF) avant d'envoyer.");
       return;
     }
 
-    const usernameActuel = localStorage.getItem('user_username') || localStorage.getItem('username') || localStorage.getItem('user_email') || '';
-    const idEtabActuel = localStorage.getItem('centre_affectation') || localStorage.getItem('id_etablissement') || '';
+    const idEtabNum = parseInt(idEtabConnecte, 10);
+    if (isNaN(idEtabNum) || idEtabNum <= 0) {
+      alert("❌ Identifiant d'établissement introuvable ou invalide. Veuillez vous déconnecter et vous reconnecter.");
+      return;
+    }
+
+    setEnvoiDocLoading(true);
+    const formData = new FormData();
+    formData.append('id_etablissement', idEtabNum.toString());
+    formData.append('chef_username', usernameChefConnecte || 'chef_terrain');
+    formData.append('fichier', fichierDocument);
+
+    try {
+      await API.post('/chefs-centre/envoyer-document', formData, {
+        headers: { 'Content-Type': 'multipart/form-data' }
+      });
+
+      alert(`✅ Le document "${fichierDocument.name}" a été transmis avec succès à la DRETFP !`);
+      setFichierDocument(null);
+      e.target.reset();
+      chargerMesDocuments();
+    } catch (err) {
+      const detailErreur = err.response?.data?.detail;
+      let messageAffiche = "❌ Échec de l'envoi du document.";
+      if (typeof detailErreur === 'string') {
+        messageAffiche = detailErreur;
+      } else if (Array.isArray(detailErreur)) {
+        messageAffiche = detailErreur.map((d) => `${d.loc?.join('.')} : ${d.msg}`).join('\n');
+      }
+      alert(messageAffiche);
+    } finally {
+      setEnvoiDocLoading(false);
+    }
+  };
+
+    const handleDeconnexionChef = async () => {
+    const confirme = window.confirmModal
+      ? await window.confirmModal("Voulez-vous vraiment vous déconnecter du portail Chef de Centre ?")
+      : window.confirm("Voulez-vous vraiment vous déconnecter du portail Chef de Centre ?");
+    if (!confirme) return;
+
+    const usernameActuel =
+      localStorage.getItem('user_username') ||
+      localStorage.getItem('username') ||
+      localStorage.getItem('user_email') ||
+      '';
+    const idEtabActuel =
+      localStorage.getItem('centre_affectation') ||
+      localStorage.getItem('id_etablissement') ||
+      '';
 
     try {
       await API.post('/chefs-centre/deconnexion', {
         username: usernameActuel,
-        id_etablissement: idEtabActuel ? Number(idEtabActuel) : null
+        id_etablissement: idEtabActuel ? Number(idEtabActuel) : null,
       });
     } catch (err) {
       console.error("Erreur lors de la notification de déconnexion :", err);
     } finally {
       localStorage.clear();
-      window.location.href = '/chef.html'; 
+      window.location.href = '/chef.html';
     }
   };
 
+  if (!isAuthorized) {
+    return (
+      <div
+        style={{
+          display: 'flex',
+          justifyContent: 'center',
+          alignItems: 'center',
+          height: '100vh',
+          backgroundColor: 'var(--bg-app, #f3f6f4)',
+          color: 'var(--text-primary, #1e293b)',
+          fontFamily: "'Inter', 'Segoe UI', sans-serif",
+        }}
+      >
+        <h3>🔒 Vérification des privilèges de sécurité en cours...</h3>
+      </div>
+    );
+  }
 
+  const filieresFiltrees = nouveauCandidat.secteur_id
+    ? listeFilieres.filter((f) => Number(f.secteur_id) === Number(nouveauCandidat.secteur_id))
+    : listeFilieres;
+
+  const metiersFiltres = nouveauCandidat.filiere_id
+    ? listeMetiers.filter((m) => Number(m.filiere_id) === Number(nouveauCandidat.filiere_id))
+    : listeMetiers;
 
   return (
-    <div style={{ padding: '30px', maxWidth: '900px', margin: '0 auto', fontFamily: "'Poppins', sans-serif" }}>
-      <div style={{ backgroundColor: '#99da99', color: 'white', padding: '20px', borderRadius: '8px', marginBottom: '25px' }}>
-        <img src={logoDretfp} alt="Logo" style={{ width: '35px', height: '34px', borderRadius: '4px' }} />
-        <span style={{ fontWeight: 'bold', color: 'white', fontSize: '1.15rem', whiteSpace: 'nowrap' }}><p>__CHEF DE CENTRE CAS DE LA DRETFP AMORON'I MANIA__</p></span>
-        <p>Session d'Examen — Transmission sécurisée des fiches candidats vers la DRETFP centrale</p>
-      </div>
+    <div
+      style={{
+        minHeight: '100vh',
+        backgroundColor: 'var(--bg-app, #f3f6f4)',
+        color: 'var(--text-primary, #1e293b)',
+        fontFamily: "'Inter', 'Segoe UI', sans-serif",
+        paddingBottom: '40px',
+      }}
+    >
+      <header
+        style={{
+          backgroundColor: 'var(--bg-header, #ffffff)',
+          borderBottom: '1px solid var(--border-color, #e2e8f0)',
+          padding: '14px 28px',
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          flexWrap: 'wrap',
+          gap: '12px',
+          position: 'sticky',
+          top: 0,
+          zIndex: 50,
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
+          <img
+            src={logoDretfp}
+            alt="Logo DRETFP"
+            style={{
+              width: '44px',
+              height: '44px',
+              borderRadius: '50%',
+              objectFit: 'cover',
+              border: '2px solid #118a62',
+            }}
+          />
+          <div>
+            <div style={{ fontWeight: '800', fontSize: '1.05rem', color: 'var(--text-primary, #1e293b)' }}>
+              Espace Chef de Centre — DRETFP Amoron’i Mania
+            </div>
+            <div style={{ fontSize: '0.8rem', color: '#118a62', fontWeight: '600' }}>
+              🏫 Établissement : {nomCentreAffiche} • Agent : {usernameChefConnecte}
+            </div>
+          </div>
+        </div>
 
-      <div style={{ display: 'flex', justifyContent: 'center', marginTop: '24px' }}>
-        <button
-          type="button"
-          onClick={handleDeconnexionChef}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+          <button
+            type="button"
+            onClick={toggleTheme}
+            title={theme === 'light' ? 'Passer en mode sombre' : 'Passer en mode clair'}
+            style={{
+              width: '36px',
+              height: '36px',
+              borderRadius: '50%',
+              border: '1px solid var(--border-color, #e2e8f0)',
+              backgroundColor: 'var(--bg-input, #f8faf9)',
+              cursor: 'pointer',
+              fontSize: '1rem',
+            }}
+          >
+            {theme === 'light' ? '🌙' : '☀️'}
+          </button>
+
+          <button
+            type="button"
+            onClick={handleDeconnexionChef}
+            style={{
+              backgroundColor: '#fee2e2',
+              color: '#dc2626',
+              border: '1px solid #fecaca',
+              borderRadius: '8px',
+              padding: '8px 16px',
+              fontSize: '0.84rem',
+              fontWeight: '700',
+              cursor: 'pointer',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '6px',
+            }}
+          >
+            🚪 Déconnexion
+          </button>
+        </div>
+      </header>
+
+      <main style={{ maxWidth: '1040px', margin: '28px auto', padding: '0 20px' }}>
+        <div
           style={{
-            backgroundColor: '#fce8e6',
-            color: '#c5221f',
-            border: '1.5px solid #fad2cf',
-            borderRadius: '8px',
-            padding: '10px 28px',
-            fontSize: '0.92rem',
-            fontWeight: 'bold',
-            cursor: 'pointer',
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: '8px',
-            boxShadow: '0 2px 5px rgba(197, 34, 31, 0.1)',
-            transition: 'all 0.2s ease-in-out'
-          }}
-          onMouseEnter={(e) => {
-            e.currentTarget.style.backgroundColor = '#c5221f';
-            e.currentTarget.style.color = '#ffffff';
-          }}
-          onMouseLeave={(e) => {
-            e.currentTarget.style.backgroundColor = '#fce8e6';
-            e.currentTarget.style.color = '#c5221f';
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))',
+            gap: '16px',
+            marginBottom: '26px',
           }}
         >
-          <svg viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" strokeWidth="2.3" fill="none" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path>
-            <polyline points="16 17 21 12 16 7"></polyline>
-            <line x1="21" y1="12" x2="9" y2="12"></line>
-          </svg>
-          <span>Déconnexion</span>
-        </button>
-      </div>
-
-
-      {modeSaisie === '' && (
-        <div style={{ display: 'flex', gap: '20px', justifyContent: 'center', marginTop: '40px' }}>
-          <button 
-            type="button"
-            onClick={() => setModeSaisie('manuel')}
-            style={{ padding: '25px', width: '250px', backgroundColor: '#ffffff', border: '2px solid #1a73e8', borderRadius: '8px', cursor: 'pointer', fontWeight: 'bold', color: '#1a73e8', fontSize: '1rem' }}
+          <div
+            style={{
+              backgroundColor: 'var(--bg-card, #ffffff)',
+              padding: '18px',
+              borderRadius: '10px',
+              border: '1px solid var(--border-color, #e2e8f0)',
+              borderTop: '3px solid #118a62',
+            }}
           >
-             Saisie manuelle des apprenants
-          </button>
-          
-          <button 
+            <div style={{ fontSize: '0.76rem', fontWeight: '600', color: 'var(--text-secondary, #64748b)' }}>
+              Centre d’Examen Connecté
+            </div>
+            <div style={{ fontSize: '1.15rem', fontWeight: '800', marginTop: '6px' }}>{nomCentreAffiche}</div>
+          </div>
+
+          <div
+            style={{
+              backgroundColor: 'var(--bg-card, #ffffff)',
+              padding: '18px',
+              borderRadius: '10px',
+              border: '1px solid var(--border-color, #e2e8f0)',
+              borderTop: '3px solid #0284c7',
+            }}
+          >
+            <div style={{ fontSize: '0.76rem', fontWeight: '600', color: 'var(--text-secondary, #64748b)' }}>
+              Documents Officiels Transmis
+            </div>
+            <div style={{ fontSize: '1.4rem', fontWeight: '800', marginTop: '6px' }}>
+              {mesDocumentsEnvoyes.length} fichier(s)
+            </div>
+          </div>
+
+          <div
+            style={{
+              backgroundColor: 'var(--bg-card, #ffffff)',
+              padding: '18px',
+              borderRadius: '10px',
+              border: '1px solid var(--border-color, #e2e8f0)',
+              borderTop: '3px solid #d97706',
+            }}
+          >
+            <div style={{ fontSize: '0.76rem', fontWeight: '600', color: 'var(--text-secondary, #64748b)' }}>
+              Candidats en File d’Attente
+            </div>
+            <div style={{ fontSize: '1.4rem', fontWeight: '800', marginTop: '6px' }}>
+              {listeApprenants.length} candidat(s)
+            </div>
+          </div>
+        </div>
+
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))',
+            gap: '16px',
+            marginBottom: '26px',
+          }}
+        >
+          <button
             type="button"
             onClick={() => setModeSaisie('excel')}
-            style={{ padding: '25px', width: '250px', backgroundColor: '#ffffff', border: '2px solid #34a853', borderRadius: '8px', cursor: 'pointer', fontWeight: 'bold', color: '#34a853', fontSize: '1rem' }}
+            style={{
+              padding: '20px',
+              backgroundColor: modeSaisie === 'excel' ? '#118a62' : 'var(--bg-card, #ffffff)',
+              color: modeSaisie === 'excel' ? '#ffffff' : 'var(--text-primary, #1e293b)',
+              border: '2px solid #118a62',
+              borderRadius: '10px',
+              cursor: 'pointer',
+              textAlign: 'left',
+              transition: 'all 0.2s ease',
+            }}
           >
-             Importer un fichier Excel complet
+            <div style={{ fontSize: '1.35rem', marginBottom: '6px' }}>📤</div>
+            <div style={{ fontWeight: '800', fontSize: '1rem' }}>Transmission de Fichier Officiel</div>
+            <div style={{ fontSize: '0.8rem', opacity: 0.85, marginTop: '4px' }}>
+              Envoyer un classeur Excel des candidats, un Procès-Verbal ou un rapport PDF/Word à la DRETFP.
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setModeSaisie('manuel')}
+            style={{
+              padding: '20px',
+              backgroundColor: modeSaisie === 'manuel' ? '#0284c7' : 'var(--bg-card, #ffffff)',
+              color: modeSaisie === 'manuel' ? '#ffffff' : 'var(--text-primary, #1e293b)',
+              border: '2px solid #0284c7',
+              borderRadius: '10px',
+              cursor: 'pointer',
+              textAlign: 'left',
+              transition: 'all 0.2s ease',
+            }}
+          >
+            <div style={{ fontSize: '1.35rem', marginBottom: '6px' }}>✍️</div>
+            <div style={{ fontWeight: '800', fontSize: '1rem' }}>Saisie Directe des Candidats</div>
+            <div style={{ fontSize: '0.8rem', opacity: 0.85, marginTop: '4px' }}>
+              Enregistrer et vérifier individuellement des candidats en ligne avant de les transmettre au bureau central.
+            </div>
           </button>
         </div>
-      )}
 
-      {modeSaisie === 'excel' && (
-        <div style={{ backgroundColor: '#ffffff', borderRadius: '8px', border: '1px solid #dadce0', padding: '20px', marginTop: '20px', boxShadow: '0 2px 6px rgba(0,0,0,0.04)' }}>
-  
-          <div style={{ borderBottom: '1px solid #f1f3f4', paddingBottom: '12px', marginBottom: '16px' }}>
-            <h3 style={{ margin: 0, color: '#002f6c', fontSize: '1.05rem', display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <span>📤</span> Transmettre un Document Officiel à la DRETFP
-            </h3>
-            <p style={{ margin: '4px 0 0 0', fontSize: '0.82rem', color: '#5f6368' }}>
-              Formats acceptés : <strong>Excel</strong> (.xlsx, .xls), <strong>Word</strong> (.doc, .docx) et <strong>PDF</strong> (.pdf) — Listes de candidats, Procès-Verbaux ou Rapports de fin de session.
-            </p>
-          </div>
+        {(modeSaisie === 'excel' || modeSaisie === '') && (
+          <div
+            style={{
+              backgroundColor: 'var(--bg-card, #ffffff)',
+              borderRadius: '10px',
+              border: '1px solid var(--border-color, #e2e8f0)',
+              padding: '24px',
+              marginBottom: '24px',
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                gap: '10px',
+                borderBottom: '1px solid var(--border-color, #e2e8f0)',
+                paddingBottom: '14px',
+                marginBottom: '18px',
+              }}
+            >
+              <div>
+                <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: '700' }}>
+                  📤 Transmettre un Document Officiel à la DRETFP
+                </h3>
+                <p style={{ margin: '4px 0 0 0', fontSize: '0.82rem', color: 'var(--text-secondary, #64748b)' }}>
+                  Formats acceptés : <strong>Excel</strong> (.xlsx, .xls), <strong>Word</strong> (.doc, .docx) et{' '}
+                  <strong>PDF</strong> (.pdf)
+                </p>
+              </div>
 
-          <form onSubmit={handleEnvoyerDocumentOfficiel} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-            <div style={{
-              border: '2px dashed #9ab9e8',
-              borderRadius: '8px',
-              padding: '20px',
-              textAlign: 'center',
-              backgroundColor: '#f8faff'
-            }}>
-              <div style={{ fontSize: '1.8rem', marginBottom: '6px' }}>📄📕</div>
-              <label style={{ display: 'block', fontSize: '0.88rem', fontWeight: '600', color: '#002f6c', marginBottom: '8px', cursor: 'pointer' }}>
-                Choisir un fichier depuis votre appareil :
-              </label>
-              <input
-                type="file"
-                accept=".xlsx,.xls,.doc,.docx,.pdf"
-                onChange={(e) => setFichierDocument(e.target.files ? e.target.files[0] : null)}
+              <button
+                type="button"
+                onClick={handleTelechargerModeleExcel}
                 style={{
-                  fontSize: '0.85rem',
-                  color: '#333',
-                  maxWidth: '100%'
+                  backgroundColor: '#e6f6ec',
+                  color: '#117a53',
+                  border: '1px solid #a7f3d0',
+                  borderRadius: '6px',
+                  padding: '8px 14px',
+                  fontSize: '0.82rem',
+                  fontWeight: '700',
+                  cursor: 'pointer',
                 }}
-              />
-              {fichierDocument && (
-                <div style={{ marginTop: '10px', fontSize: '0.82rem', color: '#137333', fontWeight: 'bold' }}>
-                  📎 Fichier prêt : {fichierDocument.name} ({(fichierDocument.size / 1024).toFixed(1)} Ko)
-                </div>
-              )}
+              >
+                📥 Télécharger le modèle Excel (.xlsx)
+              </button>
             </div>
 
-            <button
-              type="submit"
-              disabled={envoiDocLoading || !fichierDocument}
-              style={{
-                backgroundColor: (!fichierDocument || envoiDocLoading) ? '#9aa0a6' : '#002f6c',
-                color: '#ffffff',
-                border: 'none',
-                borderRadius: '6px',
-                padding: '12px',
-                fontWeight: 'bold',
-                fontSize: '0.92rem',
-                cursor: (!fichierDocument || envoiDocLoading) ? 'not-allowed' : 'pointer',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: '8px',
-                transition: 'background-color 0.2s'
-              }}
-            >
-              {envoiDocLoading ? '⏳ Transmission en cours...' : '🚀 Envoyer le document au Bureau Central'}
-            </button>
-          </form>
-
-          <div style={{ marginTop: '24px', paddingTop: '16px', borderTop: '1px solid #e0e0e0' }}>
-            <h4 style={{ margin: '0 0 12px 0', fontSize: '0.9rem', color: '#333' }}>
-              📋 Mes documents déjà transmis ({mesDocumentsEnvoyes.length})
-            </h4>
-
-            {mesDocumentsEnvoyes.length === 0 ? (
-              <p style={{ fontSize: '0.82rem', color: '#777', fontStyle: 'italic', margin: 0 }}>
-                Aucun document envoyé pour le moment.
-              </p>
-            ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                {mesDocumentsEnvoyes.map((doc) => (
-                  <div
-                    key={doc.id_document}
-                    style={{
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
-                      padding: '10px 12px',
-                      backgroundColor: '#f8f9fa',
-                      borderRadius: '6px',
-                      border: '1px solid #e8eaed',
-                      fontSize: '0.84rem'
-                    }}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', overflow: 'hidden' }}>
-                      <span style={{ fontWeight: 'bold', color: '#1a73e8' }}>[{doc.type_fichier}]</span>
-                      <span style={{ fontWeight: '600', color: '#202124', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                        {doc.nom_fichier}
-                      </span>
-                    </div>
-                    <span style={{ fontSize: '0.75rem', color: '#137333', fontWeight: 'bold', flexShrink: 0, marginLeft: '8px' }}>
-                      ✅ Reçu le {new Date(doc.date_envoi).toLocaleDateString('fr-FR')}
-                    </span>
+            <form onSubmit={handleEnvoyerDocumentOfficiel} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+              <div
+                style={{
+                  border: '2px dashed #118a62',
+                  borderRadius: '10px',
+                  padding: '24px',
+                  textAlign: 'center',
+                  backgroundColor: 'var(--bg-input, #f8faf9)',
+                }}
+              >
+                <div style={{ fontSize: '2rem', marginBottom: '8px' }}>📄📊📕</div>
+                <label style={{ display: 'block', fontSize: '0.88rem', fontWeight: '600', marginBottom: '8px' }}>
+                  Sélectionnez le fichier de votre centre d’examen :
+                </label>
+                <input
+                  type="file"
+                  accept=".xlsx,.xls,.doc,.docx,.pdf"
+                  onChange={(e) => setFichierDocument(e.target.files ? e.target.files[0] : null)}
+                  style={{ fontSize: '0.85rem', maxWidth: '100%' }}
+                />
+                {fichierDocument && (
+                  <div style={{ marginTop: '12px', fontSize: '0.84rem', color: '#118a62', fontWeight: '700' }}>
+                    📎 Prêt pour envoi : {fichierDocument.name} ({(fichierDocument.size / 1024).toFixed(1)} Ko)
                   </div>
-                ))}
+                )}
               </div>
-            )}
+
+              <button
+                type="submit"
+                disabled={envoiDocLoading || !fichierDocument}
+                style={{
+                  backgroundColor: !fichierDocument || envoiDocLoading ? '#94a3b8' : '#118a62',
+                  color: '#ffffff',
+                  border: 'none',
+                  borderRadius: '8px',
+                  padding: '13px',
+                  fontWeight: '700',
+                  fontSize: '0.92rem',
+                  cursor: !fichierDocument || envoiDocLoading ? 'not-allowed' : 'pointer',
+                }}
+              >
+                {envoiDocLoading
+                  ? '⏳ Transmission sécurisée en cours...'
+                  : '🚀 Envoyer le document à la DRETFP Amoron’i Mania'}
+              </button>
+            </form>
           </div>
+        )}
 
-        </div>
-      )}
-
-      {modeSaisie === 'manuel' && (
-        <div style={{ animation: 'scaleUpModal 0.2s ease-out' }}>
-          
-          <div style={{ background: '#ffffff', padding: '25px', borderRadius: '8px', border: '1px solid #dadce0', marginBottom: '30px', boxShadow: '0 2px 8px rgba(0,0,0,0.02)' }}>
-            <h3 style={{ margin: '0 0 20px 0', color: '#002f6c', borderBottom: '1px solid #f0f0f0', paddingBottom: '10px' }}>
-              ✍️ Ajouter un candidat manuellement
+        {modeSaisie === 'manuel' && (
+          <div
+            style={{
+              backgroundColor: 'var(--bg-card, #ffffff)',
+              borderRadius: '10px',
+              border: '1px solid var(--border-color, #e2e8f0)',
+              padding: '24px',
+              marginBottom: '24px',
+            }}
+          >
+            <h3 style={{ margin: '0 0 16px 0', fontSize: '1.05rem', fontWeight: '700' }}>
+              ✍️ Saisie Individuelle d’un Candidat ({nomCentreAffiche})
             </h3>
-            
-            <form 
-              onSubmit={(e) => {
-                e.preventDefault();
-                const form = e.target;
-                const imSaisi = form.matricule.value.trim().toUpperCase();
 
-                let structureValide = true;
-                if (imSaisi.length !== 12) {
-                  structureValide = false;
-                } else if (imSaisi.charAt(3) !== '-' || imSaisi.charAt(8) !== '-') {
-                  structureValide = false;
-                } else {
-                  const milieu = imSaisi.substring(4, 8);
-                  if (isNaN(milieu) || milieu.includes(' ')) structureValide = false;
-                }
-
-                if (!structureValide) {
-                  alert(`🚨 Format non conforme :\nLe numéro matricule "${imSaisi}" est invalide.\nStructure obligatoire : XXX-0000-XXX (Ex: 1CF-0002-BEP).`);
-                  return;
-                }
-
-                const doublonLocal = listeApprenants.some(app => app.im_apprenant === imSaisi);
-                if (doublonLocal) {
-                  alert("⚠️ Ce numéro matricule est déjà présent dans votre liste temporaire.");
-                  return;
-                }
-
-                const nouvelApprenant = {
-                  im_apprenant: imSaisi,
-                  nom_apprenant: form.nom.value.trim().toUpperCase(),
-                  prenom_apprenant: form.prenom.value.trim(),
-                  date_naiss: form.date_naiss.value,
-                  lieu_naiss: form.lieu_naiss.value.trim().toUpperCase(),
-                  examen_id: parseInt(form.examen.value, 10),
-                  session: parseInt(form.session.value, 10) || 2026,
-                  etablissement_id: parseInt(form.etablissement.value, 10),
-                  secteur_id: parseInt(form.secteur.value, 10),
-                  filiere_id: parseInt(form.filiere.value, 10),
-                  metier_id: parseInt(form.metier.value, 10),
-                  mention: form.mention.value,
-                  progression: "EN_ATTENTE_VALIDATION"
-                };
-
-                setListeApprenants([...listeApprenants, nouvelApprenant]);
-                form.reset();
-                form.session.value = "2026";
-                if(idEtablissementChef) form.etablissement.value = idEtablissementChef;
+            <form
+              onSubmit={handleAjouterCandidatListe}
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
+                gap: '14px',
               }}
-              style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '15px' }}
             >
-              <div style={{ gridColumn: 'span 2' }}>
-                <label style={{ display: 'block', marginBottom: '5px', fontSize: '0.85rem', fontWeight: '600', color: '#3c4043' }}>N° IM (Matricule) * :</label>
-                <input name="matricule" type="text" required placeholder="Ex: 1CF-0002-BEP" style={{ width: '100%', height: '38px', padding: '0 10px', borderRadius: '4px', border: '1px solid #dadce0', boxSizing: 'border-box' }} />
+              <div>
+                <label style={{ fontSize: '0.8rem', fontWeight: '600' }}>Matricule (IM) *</label>
+                <input
+                  type="text"
+                  required
+                  placeholder="Ex: 1CA-0001-DRT"
+                  value={nouveauCandidat.im_apprenant}
+                  onChange={(e) => setNouveauCandidat({ ...nouveauCandidat, im_apprenant: e.target.value })}
+                  style={{ width: '100%', padding: '9px', borderRadius: '6px', border: '1px solid var(--border-color, #cbd5e1)', marginTop: '4px' }}
+                />
               </div>
 
               <div>
-                <label style={{ display: 'block', marginBottom: '5px', fontSize: '0.85rem', fontWeight: '600', color: '#3c4043' }}>Nom * :</label>
-                <input name="nom" type="text" required placeholder="Ex: RAKOTO" style={{ width: '100%', height: '38px', padding: '0 10px', borderRadius: '4px', border: '1px solid #dadce0', boxSizing: 'border-box' }} />
+                <label style={{ fontSize: '0.8rem', fontWeight: '600' }}>Nom *</label>
+                <input
+                  type="text"
+                  required
+                  placeholder="NOM DE FAMILLE"
+                  value={nouveauCandidat.nom_apprenant}
+                  onChange={(e) => setNouveauCandidat({ ...nouveauCandidat, nom_apprenant: e.target.value })}
+                  style={{ width: '100%', padding: '9px', borderRadius: '6px', border: '1px solid var(--border-color, #cbd5e1)', marginTop: '4px' }}
+                />
               </div>
 
               <div>
-                <label style={{ display: 'block', marginBottom: '5px', fontSize: '0.85rem', fontWeight: '600', color: '#3c4043' }}>Prénoms :</label>
-                <input name="prenom" type="text" placeholder="Ex: Jean Michel" style={{ width: '100%', height: '38px', padding: '0 10px', borderRadius: '4px', border: '1px solid #dadce0', boxSizing: 'border-box' }} />
+                <label style={{ fontSize: '0.8rem', fontWeight: '600' }}>Prénoms *</label>
+                <input
+                  type="text"
+                  required
+                  placeholder="Prénoms"
+                  value={nouveauCandidat.prenom_apprenant}
+                  onChange={(e) => setNouveauCandidat({ ...nouveauCandidat, prenom_apprenant: e.target.value })}
+                  style={{ width: '100%', padding: '9px', borderRadius: '6px', border: '1px solid var(--border-color, #cbd5e1)', marginTop: '4px' }}
+                />
               </div>
 
               <div>
-                <label style={{ display: 'block', marginBottom: '5px', fontSize: '0.85rem', fontWeight: '600', color: '#3c4043' }}>Date de naissance * :</label>
-                <input name="date_naiss" type="date" required style={{ width: '100%', height: '38px', padding: '0 10px', borderRadius: '4px', border: '1px solid #dadce0', boxSizing: 'border-box' }} />
+                <label style={{ fontSize: '0.8rem', fontWeight: '600' }}>Date de naissance *</label>
+                <input
+                  type="date"
+                  required
+                  value={nouveauCandidat.date_naiss}
+                  onChange={(e) => setNouveauCandidat({ ...nouveauCandidat, date_naiss: e.target.value })}
+                  style={{ width: '100%', padding: '9px', borderRadius: '6px', border: '1px solid var(--border-color, #cbd5e1)', marginTop: '4px' }}
+                />
               </div>
 
               <div>
-                <label style={{ display: 'block', marginBottom: '5px', fontSize: '0.85rem', fontWeight: '600', color: '#3c4043' }}>Lieu de naissance * :</label>
-                <input name="lieu_naiss" type="text" required placeholder="Ex: AMBOSITRA" style={{ width: '100%', height: '38px', padding: '0 10px', borderRadius: '4px', border: '1px solid #dadce0', boxSizing: 'border-box' }} />
+                <label style={{ fontSize: '0.8rem', fontWeight: '600' }}>Lieu de naissance *</label>
+                <input
+                  type="text"
+                  required
+                  placeholder="Ex: Ambositra"
+                  value={nouveauCandidat.lieu_naiss}
+                  onChange={(e) => setNouveauCandidat({ ...nouveauCandidat, lieu_naiss: e.target.value })}
+                  style={{ width: '100%', padding: '9px', borderRadius: '6px', border: '1px solid var(--border-color, #cbd5e1)', marginTop: '4px' }}
+                />
               </div>
 
               <div>
-                <label style={{ display: 'block', marginBottom: '5px', fontSize: '0.85rem', fontWeight: '600', color: '#3c4043' }}>Examen * :</label>
-                <select name="examen" required style={{ width: '100%', height: '38px', padding: '0 10px', borderRadius: '4px', border: '1px solid #dadce0', backgroundColor: '#fff' }}>
-                  <option value="">-- Sélectionner Examen --</option>
-                  {listeExamens.map(ex => (
-                    <option key={ex.id_examen ?? ex.id} value={ex.id_examen ?? ex.id}>{ex.nom_exam || ex.nom_examen}</option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label style={{ display: 'block', marginBottom: '5px', fontSize: '0.85rem', fontWeight: '600', color: '#3c4043' }}>Session (Année) * :</label>
-                <input name="session" type="number" defaultValue="2026" required style={{ width: '100%', height: '38px', padding: '0 10px', borderRadius: '4px', border: '1px solid #dadce0', boxSizing: 'border-box' }} />
-              </div>
-
-              <div style={{ gridColumn: 'span 2' }}>
-                <label style={{ display: 'block', marginBottom: '5px', fontSize: '0.85rem', fontWeight: '600', color: '#3c4043' }}>Établissement de rattachement * :</label>
-                <select name="etablissement" defaultValue={idEtablissementChef || ""} required style={{ width: '100%', height: '38px', padding: '0 10px', borderRadius: '4px', border: '1px solid #dadce0', backgroundColor: '#fff', fontWeight: '600' }}>
-                  <option value="">-- Sélectionner l'Établissement --</option>
-                  {listeEtablissements.map(e => (
-                    <option key={e.id_centre ?? e.id_etablissement ?? e.id} value={e.id_centre ?? e.id_etablissement ?? e.id}>
-                      {e.nom_etablissement}
+                <label style={{ fontSize: '0.8rem', fontWeight: '600' }}>Examen *</label>
+                <select
+                  required
+                  value={nouveauCandidat.examen_id}
+                  onChange={(e) => setNouveauCandidat({ ...nouveauCandidat, examen_id: e.target.value })}
+                  style={{ width: '100%', padding: '9px', borderRadius: '6px', border: '1px solid var(--border-color, #cbd5e1)', marginTop: '4px' }}
+                >
+                  <option value="">-- Choisir l’examen --</option>
+                  {listeExamens.map((ex) => (
+                    <option key={ex.id_examen ?? ex.id} value={ex.id_examen ?? ex.id}>
+                      {ex.nom_exam || ex.nom_examen}
                     </option>
                   ))}
                 </select>
               </div>
 
               <div>
-                <label style={{ display: 'block', marginBottom: '5px', fontSize: '0.85rem', fontWeight: '600', color: '#3c4043' }}>Secteur d'activité * :</label>
-                <select name="secteur" required style={{ width: '100%', height: '38px', padding: '0 10px', borderRadius: '4px', border: '1px solid #dadce0', backgroundColor: '#fff' }}>
-                  <option value="">-- Sélectionner Secteur --</option>
-                  {listeSecteurs.map(s => (
-                    <option key={s.id_secteur ?? s.id} value={s.id_secteur ?? s.id}>{s.nom_secteur}</option>
+                <label style={{ fontSize: '0.8rem', fontWeight: '600' }}>Secteur *</label>
+                <select
+                  required
+                  value={nouveauCandidat.secteur_id}
+                  onChange={(e) =>
+                    setNouveauCandidat({ ...nouveauCandidat, secteur_id: e.target.value, filiere_id: '', metier_id: '' })
+                  }
+                  style={{ width: '100%', padding: '9px', borderRadius: '6px', border: '1px solid var(--border-color, #cbd5e1)', marginTop: '4px' }}
+                >
+                  <option value="">-- Choisir le secteur --</option>
+                  {listeSecteurs.map((s) => (
+                    <option key={s.id_secteur ?? s.id} value={s.id_secteur ?? s.id}>
+                      {s.nom_secteur || s.nom}
+                    </option>
                   ))}
                 </select>
               </div>
 
               <div>
-                <label style={{ display: 'block', marginBottom: '5px', fontSize: '0.85rem', fontWeight: '600', color: '#3c4043' }}>Filière d'enseignement * :</label>
-                <select name="filiere" required style={{ width: '100%', height: '38px', padding: '0 10px', borderRadius: '4px', border: '1px solid #dadce0', backgroundColor: '#fff' }}>
-                  <option value="">-- Sélectionner Filière --</option>
-                  {listeFilieres.map(f => (
-                    <option key={f.id_filiere ?? f.id} value={f.id_filiere ?? f.id}>{f.nom_filiere}</option>
-                  ))}
-                </select>
-              </div>
-
-              <div style={{ gridColumn: 'span 2' }}>
-                <label style={{ display: 'block', marginBottom: '5px', fontSize: '0.85rem', fontWeight: '600', color: '#3c4043' }}>Métier / Spécialité * :</label>
-                <select name="metier" required style={{ width: '100%', height: '38px', padding: '0 10px', borderRadius: '4px', border: '1px solid #dadce0', backgroundColor: '#fff' }}>
-                  <option value="">-- Sélectionner Métier --</option>
-                  {listeMetiers.map(m => (
-                    <option key={m.id_metier ?? m.id} value={m.id_metier ?? m.id}>{m.nom_metier}</option>
-                  ))}
-                </select>
-              </div>
-
-              <div style={{ gridColumn: 'span 2' }}>
-                <label style={{ display: 'block', marginBottom: '5px', fontSize: '0.85rem', fontWeight: '600', color: '#3c4043' }}>Mention obtenue * :</label>
-                <select name="mention" required style={{ width: '100%', height: '38px', padding: '0 10px', borderRadius: '4px', border: '1px solid #dadce0', backgroundColor: '#fff' }}>
-                  <option value="Passable">Passable</option>
-                  <option value="Assez Bien">Assez Bien</option>
-                  <option value="Bien">Bien</option>
-                  <option value="Très Bien">Très Bien</option>
-                </select>
-              </div>
-
-              <div style={{ gridColumn: 'span 2', display: 'flex', marginTop: '10px' }}>
-                <button 
-                  type="submit" 
-                  style={{ height: '42px', backgroundColor: '#1a73e8', color: 'white', border: 'none', borderRadius: '4px', fontWeight: 'bold', cursor: 'pointer', width: '100%', fontSize: '0.92rem', boxShadow: '0 2px 4px rgba(26,115,232,0.15)' }}
+                <label style={{ fontSize: '0.8rem', fontWeight: '600' }}>Filière *</label>
+                <select
+                  required
+                  value={nouveauCandidat.filiere_id}
+                  onChange={(e) => setNouveauCandidat({ ...nouveauCandidat, filiere_id: e.target.value, metier_id: '' })}
+                  style={{
+                    width: '100%',
+                    padding: '9px',
+                    borderRadius: '6px',
+                    border: '1px solid var(--border-color, #cbd5e1)',
+                    marginTop: '4px',
+                  }}
                 >
-                  ➕ Insérer l'apprenant dans la liste temporaire
+                  <option value="">-- Choisir la filière --</option>
+                  {filieresFiltrees.map((f) => (
+                    <option key={f.id_filiere ?? f.id} value={f.id_filiere ?? f.id}>
+                      {f.nom_filiere || f.nom}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label style={{ fontSize: '0.8rem', fontWeight: '600' }}>Métier *</label>
+                <select
+                  required
+                  value={nouveauCandidat.metier_id}
+                  onChange={(e) => setNouveauCandidat({ ...nouveauCandidat, metier_id: e.target.value })}
+                  style={{
+                    width: '100%',
+                    padding: '9px',
+                    borderRadius: '6px',
+                    border: '1px solid var(--border-color, #cbd5e1)',
+                    marginTop: '4px',
+                  }}
+                >
+                  <option value="">-- Choisir le métier --</option>
+                  {metiersFiltres.map((m) => (
+                    <option key={m.id_metier ?? m.id} value={m.id_metier ?? m.id}>
+                      {m.nom_metier || m.nom}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div style={{ gridColumn: '1 / -1', display: 'flex', justifyContent: 'flex-end', marginTop: '6px' }}>
+                <button
+                  type="submit"
+                  style={{
+                    backgroundColor: '#0284c7',
+                    color: '#ffffff',
+                    border: 'none',
+                    borderRadius: '8px',
+                    padding: '10px 22px',
+                    fontWeight: '700',
+                    cursor: 'pointer',
+                  }}
+                >
+                  ➕ Ajouter à la liste d’envoi
                 </button>
               </div>
             </form>
-          </div>
 
-          <div style={{ background: '#ffffff', padding: '20px', borderRadius: '8px', border: '1px solid #dadce0' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '15px' }}>
-              <h4 style={{ margin: 0, color: '#333' }}>
-                📋 Tableau récapitulatif avant transmission ({listeApprenants ? listeApprenants.length : 0} apprenant(s))
-              </h4>
-              <button 
-                type="button" 
-                onClick={() => { setListeApprenants([]); setModeSaisie(''); }}
-                style={{ background: '#f1f3f4', border: 'none', padding: '6px 12px', borderRadius: '4px', cursor: 'pointer', fontSize: '0.85rem', fontWeight: '600' }}
-              >
-                Fermer ×
-              </button>
-            </div>
-
-            <table className="data-table" style={{ width: '100%', borderCollapse: 'collapse', marginBottom: '20px' }}>
-              <thead>
-                <tr>
-                  <th>Matricule (IM)</th>
-                  <th>Nom & Prénoms</th>
-                  <th>Date & Lieu Naissance</th>
-                  <th>Examen & Session</th>
-                  <th>Mention</th>
-                  <th style={{ textAlign: 'center' }}>Action</th>
-                </tr>
-              </thead>
-              <tbody>
-                {!listeApprenants || listeApprenants.length === 0 ? (
-                  <tr>
-                    <td colSpan="6" style={{ textAlign: 'center', padding: '2rem', color: '#70757a', fontStyle: 'italic' }}>
-                      📭 Aucun candidat saisi pour le moment. Remplissez le formulaire ci-dessus.
-                    </td>
-                  </tr>
-                ) : (
-                  listeApprenants.map((app, index) => (
-                    <tr key={index}>
-                      <td><strong>{app.im_apprenant}</strong></td>
-                      <td>{app.nom_apprenant} {app.prenom_apprenant || ""}</td>
-                      <td>{app.date_naiss} à {app.lieu_naiss}</td>
-                      <td>
-                        {(() => {
-                          const exObj = listeExamens.find(e => (e.id_examen ?? e.id)?.toString() === app.examen_id?.toString());
-                          return exObj ? (exObj.nom_exam || exObj.nom_examen) : "CAP";
-                        })()} ({app.session})
-                      </td>
-                      <td><em style={{ color: '#1a73e8', fontWeight: '600' }}>{app.mention}</em></td>
-                      <td style={{ textAlign: 'center' }}>
-                        <button
-                          type="button"
-                          onClick={() => setListeApprenants(listeApprenants.filter((_, i) => i !== index))}
-                          style={{ background: 'none', border: 'none', color: '#d93025', cursor: 'pointer', fontSize: '1.1rem' }}
-                          title="Retirer cet élève"
-                        >
-                          🗑️
-                        </button>
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-
-            {listeApprenants && listeApprenants.length > 0 && (
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '15px', borderTop: '1px solid #f0f0f0', paddingTop: '15px' }}>
-                <button 
-                  type="button" 
-                  onClick={() => { if (window.confirm("⚠️ Voulez-vous vider toute la liste saisie ?")) setListeApprenants([]); }}
-                  style={{ padding: '10px 15px', background: '#f1f3f4', color: '#3c4043', border: 'none', borderRadius: '4px', cursor: 'pointer', fontWeight: '600' }}
+            {listeApprenants.length > 0 && (
+              <div style={{ marginTop: '24px', borderTop: '1px solid var(--border-color, #e2e8f0)', paddingTop: '18px' }}>
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    marginBottom: '12px',
+                    flexWrap: 'wrap',
+                    gap: '10px',
+                  }}
                 >
-                  Vider la liste
-                </button>
-                <button 
-                  type="button" 
-                  onClick={handleTransmettreADistance}
-                  disabled={loading}
-                  style={{ padding: '10px 25px', background: '#002f6c', color: '#ffffff', border: 'none', borderRadius: '4px', cursor: 'pointer', fontWeight: 'bold', boxShadow: '0 2px 4px rgba(0,47,108,0.2)' }}
-                >
-                  {loading ? "Envoi distant..." : " Transmettre la liste à l'Admin"}
-                </button>
+                  <h4 style={{ margin: 0, fontSize: '0.95rem' }}>
+                    📋 Liste prête à transmettre ({listeApprenants.length} candidat(s))
+                  </h4>
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={handleTransmettreADistance}
+                    style={{
+                      backgroundColor: '#118a62',
+                      color: '#ffffff',
+                      border: 'none',
+                      borderRadius: '8px',
+                      padding: '10px 20px',
+                      fontWeight: '700',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {loading ? '⏳ Envoi en cours...' : `🚀 Transmettre les ${listeApprenants.length} candidat(s) à la DRETFP`}
+                  </button>
+                </div>
+
+                <div style={{ overflowX: 'auto' }}>
+                  <table className="data-table" style={{ width: '100%', fontSize: '0.84rem' }}>
+                    <thead>
+                      <tr>
+                        <th>Matricule (IM)</th>
+                        <th>Nom & Prénoms</th>
+                        <th>Naissance</th>
+                        <th style={{ textAlign: 'center' }}>Action</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {listeApprenants.map((c) => (
+                        <tr key={c.im_apprenant}>
+                          <td>
+                            <strong>{c.im_apprenant}</strong>
+                          </td>
+                          <td>
+                            {c.nom_apprenant} {c.prenom_apprenant}
+                          </td>
+                          <td>
+                            {c.date_naiss} à {c.lieu_naiss}
+                          </td>
+                          <td style={{ textAlign: 'center' }}>
+                            <button
+                              type="button"
+                              onClick={() => handleSupprimerCandidatListe(c.im_apprenant)}
+                              title="Retirer de la liste"
+                              style={{
+                                backgroundColor: '#fee2e2',
+                                color: '#dc2626',
+                                border: 'none',
+                                borderRadius: '6px',
+                                padding: '5px 10px',
+                                fontWeight: '700',
+                                cursor: 'pointer',
+                              }}
+                            >
+                              🗑️
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               </div>
             )}
           </div>
+        )}
+
+        <div
+          style={{
+            backgroundColor: 'var(--bg-card, #ffffff)',
+            borderRadius: '10px',
+            border: '1px solid var(--border-color, #e2e8f0)',
+            padding: '24px',
+          }}
+        >
+          <h4 style={{ margin: '0 0 14px 0', fontSize: '0.98rem', fontWeight: '700' }}>
+            🗂️ Historique des documents transmis par {nomCentreAffiche} ({mesDocumentsEnvoyes.length})
+          </h4>
+
+          {mesDocumentsEnvoyes.length === 0 ? (
+            <p style={{ fontSize: '0.84rem', color: 'var(--text-secondary, #64748b)', margin: 0 }}>
+              Aucun document transmis pour le moment.
+            </p>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+              {mesDocumentsEnvoyes.map((doc) => (
+                <div
+                  key={doc.id_document}
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    padding: '12px 16px',
+                    backgroundColor: 'var(--bg-input, #f8faf9)',
+                    borderRadius: '8px',
+                    border: '1px solid var(--border-color, #e2e8f0)',
+                    fontSize: '0.85rem',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px', overflow: 'hidden' }}>
+                    <span
+                      style={{
+                        backgroundColor: '#e0f2fe',
+                        color: '#0369a1',
+                        padding: '3px 8px',
+                        borderRadius: '5px',
+                        fontWeight: '700',
+                        fontSize: '0.75rem',
+                      }}
+                    >
+                      {doc.type_fichier}
+                    </span>
+                    <span style={{ fontWeight: '600', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                      {doc.nom_fichier}
+                    </span>
+                  </div>
+                  <span style={{ fontSize: '0.78rem', color: '#118a62', fontWeight: '700', flexShrink: 0, marginLeft: '12px' }}>
+                    ✅ Reçu le {new Date(doc.date_envoi).toLocaleDateString('fr-FR')}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
-      )}
-
-      
+      </main>
     </div>
-
-    
   );
 };
 
 export default EspaceChefCentre;
+

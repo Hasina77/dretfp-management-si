@@ -9,6 +9,7 @@ import AuthChefCentre from './pages/examens/AuthChefCentre';
 import PortailPublic from './pages/demandes/PortailPublic';
 import EspaceChefCentre from './pages/demandes/EspaceChefCentre';
 import RegisterAdmin from './pages/auth/RegisterAdmin';
+import GlobalLoadingModal from './components/GlobalLoadingModal';
 
 function App() {
   const currentUrl = window.location.href;
@@ -16,6 +17,9 @@ function App() {
 
   return (
     <Router>
+
+      <GlobalLoadingModal />
+      
       <Routes>
         <Route 
           path="/" 
