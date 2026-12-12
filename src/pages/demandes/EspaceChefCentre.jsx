@@ -78,24 +78,45 @@ const EspaceChefCentre = () => {
     setIsAuthorized(true);
   }, [token, userRole, navigate]);
 
-  const chargerNomenclatures = async () => {
-    try {
-      const [resEtab, resSecteurs, resFilieres, resMetiers, resExamens] = await Promise.all([
-        API.get('/etablissements/liste'),
-        API.get('/secteurs/liste'),
-        API.get('/filieres/liste'),
-        API.get('/metiers/liste'),
-        API.get('/examens/liste')
-      ]);
-      setListeEtablissements(resEtab.data || []);
-      setListeSecteurs(resSecteurs.data || []);
-      setListeFilieres(resFilieres.data || []);
-      setListeMetiers(resMetiers.data || []);
-      setListeExamens(resExamens.data || []);
-    } catch (err) {
-      console.error("❌ Erreur lors du chargement des nomenclatures depuis MySQL :", err);
-    }
-  };
+    const chargerNomenclatures = async () => {
+      const extraireListe = (res) => {
+        if (Array.isArray(res?.data)) return res.data;
+        if (Array.isArray(res?.data?.items)) return res.data.items;
+        if (Array.isArray(res?.data?.data)) return res.data.data;
+        return [];
+      };
+
+      const fetchSecurise = async (urls) => {
+        for (const url of urls) {
+          try {
+            const res = await API.get(url);
+            const liste = extraireListe(res);
+            if (liste.length > 0) return liste;
+          } catch (e) {
+          }
+        }
+        return [];
+      };
+
+      try {
+        const [etabs, secteurs, filieres, metiers, examens] = await Promise.all([
+          fetchSecurise(['/etablissements/liste', '/etablissements']),
+          fetchSecurise(['/secteurs/liste', '/secteurs']),
+          fetchSecurise(['/filieres/liste', '/filieres']),
+          fetchSecurise(['/metiers/liste', '/metiers']),
+          fetchSecurise(['/examens/liste', '/examens']),
+        ]);
+
+        setListeEtablissements(etabs);
+        setListeSecteurs(secteurs);
+        setListeFilieres(filieres);
+        setListeMetiers(metiers);
+        setListeExamens(examens);
+      } catch (err) {
+        console.error("❌ Erreur lors du chargement des nomenclatures :", err);
+      }
+    };
+
 
   useEffect(() => {
     if (isAuthorized) {
@@ -283,11 +304,15 @@ const EspaceChefCentre = () => {
   }
 
   const filieresFiltrees = nouveauCandidat.secteur_id
-    ? listeFilieres.filter((f) => Number(f.secteur_id) === Number(nouveauCandidat.secteur_id))
+    ? listeFilieres.filter(
+        (f) => Number(f.secteur_id ?? f.id_secteur) === Number(nouveauCandidat.secteur_id)
+      )
     : listeFilieres;
 
   const metiersFiltres = nouveauCandidat.filiere_id
-    ? listeMetiers.filter((m) => Number(m.filiere_id) === Number(nouveauCandidat.filiere_id))
+    ? listeMetiers.filter(
+        (m) => Number(m.filiere_id ?? m.id_filiere) === Number(nouveauCandidat.filiere_id)
+      )
     : listeMetiers;
 
   return (
@@ -609,11 +634,11 @@ const EspaceChefCentre = () => {
               }}
             >
               <div>
-                <label style={{ fontSize: '0.8rem', fontWeight: '600' }}>Matricule (IM) *</label>
+                <label style={{ fontSize: '0.8rem', fontWeight: '600' }}>N°d'inscription</label>
                 <input
                   type="text"
                   required
-                  placeholder="Ex: 1CA-0001-DRT"
+                  placeholder="Ex: 1CA-0001-P25"
                   value={nouveauCandidat.im_apprenant}
                   onChange={(e) => setNouveauCandidat({ ...nouveauCandidat, im_apprenant: e.target.value })}
                   style={{ width: '100%', padding: '9px', borderRadius: '6px', border: '1px solid var(--border-color, #cbd5e1)', marginTop: '4px' }}
@@ -621,7 +646,7 @@ const EspaceChefCentre = () => {
               </div>
 
               <div>
-                <label style={{ fontSize: '0.8rem', fontWeight: '600' }}>Nom *</label>
+                <label style={{ fontSize: '0.8rem', fontWeight: '600' }}>Nom </label>
                 <input
                   type="text"
                   required
@@ -633,7 +658,7 @@ const EspaceChefCentre = () => {
               </div>
 
               <div>
-                <label style={{ fontSize: '0.8rem', fontWeight: '600' }}>Prénoms *</label>
+                <label style={{ fontSize: '0.8rem', fontWeight: '600' }}>Prénoms </label>
                 <input
                   type="text"
                   required
@@ -645,7 +670,7 @@ const EspaceChefCentre = () => {
               </div>
 
               <div>
-                <label style={{ fontSize: '0.8rem', fontWeight: '600' }}>Date de naissance *</label>
+                <label style={{ fontSize: '0.8rem', fontWeight: '600' }}>Date de naissance </label>
                 <input
                   type="date"
                   required
@@ -656,7 +681,7 @@ const EspaceChefCentre = () => {
               </div>
 
               <div>
-                <label style={{ fontSize: '0.8rem', fontWeight: '600' }}>Lieu de naissance *</label>
+                <label style={{ fontSize: '0.8rem', fontWeight: '600' }}>Lieu de naissance </label>
                 <input
                   type="text"
                   required
@@ -668,7 +693,7 @@ const EspaceChefCentre = () => {
               </div>
 
               <div>
-                <label style={{ fontSize: '0.8rem', fontWeight: '600' }}>Examen *</label>
+                <label style={{ fontSize: '0.8rem', fontWeight: '600' }}>Examen </label>
                 <select
                   required
                   value={nouveauCandidat.examen_id}
@@ -678,14 +703,14 @@ const EspaceChefCentre = () => {
                   <option value="">-- Choisir l’examen --</option>
                   {listeExamens.map((ex) => (
                     <option key={ex.id_examen ?? ex.id} value={ex.id_examen ?? ex.id}>
-                      {ex.nom_exam || ex.nom_examen}
+                      {ex.nom_exam || ex.nom_examen || ex.libelle_examen}
                     </option>
                   ))}
                 </select>
               </div>
 
               <div>
-                <label style={{ fontSize: '0.8rem', fontWeight: '600' }}>Secteur *</label>
+                <label style={{ fontSize: '0.8rem', fontWeight: '600' }}>Secteur </label>
                 <select
                   required
                   value={nouveauCandidat.secteur_id}
@@ -704,7 +729,7 @@ const EspaceChefCentre = () => {
               </div>
 
               <div>
-                <label style={{ fontSize: '0.8rem', fontWeight: '600' }}>Filière *</label>
+                <label style={{ fontSize: '0.8rem', fontWeight: '600' }}>Filière </label>
                 <select
                   required
                   value={nouveauCandidat.filiere_id}
@@ -804,8 +829,8 @@ const EspaceChefCentre = () => {
                   <table className="data-table" style={{ width: '100%', fontSize: '0.84rem' }}>
                     <thead>
                       <tr>
-                        <th>Matricule (IM)</th>
-                        <th>Nom & Prénoms</th>
+                        <th>N° d'inscription</th>
+                        <th>Nom et Prénoms</th>
                         <th>Naissance</th>
                         <th style={{ textAlign: 'center' }}>Action</th>
                       </tr>
