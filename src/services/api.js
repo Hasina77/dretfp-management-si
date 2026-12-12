@@ -7,7 +7,7 @@ const estEnLocal =
 const API = axios.create({
   baseURL: estEnLocal
     ? 'http://localhost:8000/api'
-    : 'https://purplish-smother-germicide.ngrok-free.dev',
+    : 'https://purplish-smother-germicide.ngrok-free.dev/api',
   headers: {
     'Content-Type': 'application/json',
   },
