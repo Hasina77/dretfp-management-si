@@ -492,13 +492,6 @@ export default function PortailPublic() {
                   {theme === 'light' ? '🌙 Activer le Mode Sombre' : '☀️ Activer le Mode Clair'}
                 </button>
 
-                <button
-                  type="button"
-                  onClick={() => navigate('/login')}
-                  style={{ textAlign: 'left', padding: '10px 14px', borderRadius: '8px', border: '1px solid var(--border-color, #e2e8f0)', backgroundColor: 'transparent', color: 'var(--text-secondary, #64748b)', fontWeight: '600', cursor: 'pointer' }}
-                >
-                  🏛️ Espace Administration / Chef de Centre
-                </button>
               </div>
             </div>
 
@@ -508,7 +501,7 @@ export default function PortailPublic() {
                 onClick={handleDeconnexionEtudiant}
                 style={{ width: '100%', padding: '11px', borderRadius: '8px', border: 'none', backgroundColor: '#dc2626', color: '#ffffff', fontWeight: '700', cursor: 'pointer' }}
               >
-                🚪 Se déconnecter
+                 Se déconnecter
               </button>
             )}
           </div>
@@ -631,7 +624,7 @@ export default function PortailPublic() {
                   disabled={loading}
                   style={{ backgroundColor: '#118a62', color: '#ffffff', border: 'none', borderRadius: '8px', padding: '12px', fontWeight: '700', fontSize: '0.92rem', cursor: 'pointer' }}
                 >
-                  {loading ? 'Connexion en cours...' : '🚀 Accéder à mon espace'}
+                  {loading ? 'Connexion en cours...' : ' Accéder à mon espace'}
                 </button>
               </form>
             ) : (

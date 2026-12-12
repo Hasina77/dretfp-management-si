@@ -82,7 +82,7 @@ const RegisterAdmin = () => {
           </div>
 
           <button type="submit" disabled={loading} style={{ width: '100%', height: '45px', backgroundColor: '#c5221f', color: '#fff', border: 'none', borderRadius: '6px', fontWeight: 'bold', cursor: 'pointer', fontSize: '0.95rem', marginTop: '10px' }}>
-            {loading ? 'Création du profil...' : '🛡️ Enregistrer le compte Administrateur'}
+            {loading ? 'Création du profil...' : ' Enregistrer le compte Administrateur'}
           </button>
         </form>
 

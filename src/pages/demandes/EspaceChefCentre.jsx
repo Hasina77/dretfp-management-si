@@ -678,8 +678,8 @@ const EspaceChefCentre = () => {
                 }}
               >
                 {envoiDocLoading
-                  ? '⏳ Transmission sécurisée en cours...'
-                  : '🚀 Envoyer le document à la DRETFP Amoron’i Mania'}
+                  ? ' Transmission sécurisée en cours...'
+                  : ' Envoyer le document à la DRETFP Amoron’i Mania'}
               </button>
             </form>
           </div>
