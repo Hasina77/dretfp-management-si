@@ -184,14 +184,24 @@ export default function PortailPublic() {
       setRegPassword('');
       setAuthTab('login');
     } catch (err) {
-      setMessage({
-        type: 'error',
-        text: err.response?.data?.detail || "❌ Échec de la création du compte.",
-      });
+      const detail = err.response?.data?.detail || "❌ Échec de la création du compte.";
+      setMessage({ type: 'error', text: detail });
+
+      if (String(detail).toLowerCase().includes('cin')) {
+        const matchAge = String(detail).match(/(\d+)\s*ans/);
+        setVerifStatut((prev) => ({
+          ...prev,
+          verifie: true,
+          existe: true,
+          estMajeur: true,
+          age: matchAge ? parseInt(matchAge[1], 10) : 18,
+        }));
+      }
     } finally {
       setLoading(false);
     }
   };
+
 
   const handleConnexionApprenant = async (e) => {
     e.preventDefault();
@@ -534,10 +544,10 @@ export default function PortailPublic() {
                   />
                 </div>
 
-                {verifStatut.existe && verifStatut.estMajeur && (
-                  <div style={{ backgroundColor: '#f0fdf4', border: '1px solid #86efac', padding: '12px', borderRadius: '8px' }}>
+                {verifStatut.estMajeur && (
+                  <div style={{ backgroundColor: '#f0fdf4', border: '1.5px solid #118a62', padding: '12px', borderRadius: '8px' }}>
                     <label style={{ display: 'block', marginBottom: '6px', fontWeight: '700', fontSize: '0.82rem', color: '#166534' }}>
-                      🪪 Numéro CIN (12 chiffres — Obligatoire car vous avez {verifStatut.age} ans) 
+                      🪪 Numéro CIN (12 chiffres — Obligatoire{verifStatut.age ? ` : ${verifStatut.age} ans` : ''}) *
                     </label>
                     <input
                       type="text"
