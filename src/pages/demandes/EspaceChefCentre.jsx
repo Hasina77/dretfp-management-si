@@ -11,6 +11,7 @@ const EspaceChefCentre = () => {
   const [listeApprenants, setListeApprenants] = useState([]);
   const [loading, setLoading] = useState(false);
 
+  
   const [theme, setTheme] = useState(() => localStorage.getItem('dretfp_theme') || 'light');
 
   const [listeEtablissements, setListeEtablissements] = useState([]);
@@ -77,6 +78,29 @@ const EspaceChefCentre = () => {
     }
     setIsAuthorized(true);
   }, [token, userRole, navigate]);
+
+    const [estVraiSmartphone, setEstVraiSmartphone] = useState(() => {
+      if (typeof window === 'undefined') return false;
+      return window.innerWidth <= 768 || /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+    });
+
+    const [modeMobile, setModeMobile] = useState(() => {
+      if (typeof window === 'undefined') return false;
+      return window.innerWidth <= 768 || /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+    });
+
+    useEffect(() => {
+      const handleResize = () => {
+        const mobileDetecte = window.innerWidth <= 768 || /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+        setEstVraiSmartphone(mobileDetecte);
+        if (mobileDetecte) {
+          setModeMobile(true); 
+        }
+      };
+      window.addEventListener('resize', handleResize);
+      return () => window.removeEventListener('resize', handleResize);
+    }, []);
+
 
     const chargerNomenclatures = async () => {
       const extraireListe = (res) => {
@@ -230,7 +254,7 @@ const EspaceChefCentre = () => {
     setEnvoiDocLoading(true);
     const formData = new FormData();
     formData.append('id_etablissement', idEtabNum.toString());
-    formData.append('chef_username', usernameChefConnecte || 'chef_terrain');
+    formData.append('chef_username', usernameChefConnecte || 'chef_centre');
     formData.append('fichier', fichierDocument);
 
     try {
@@ -323,6 +347,12 @@ const EspaceChefCentre = () => {
         color: 'var(--text-primary, #1e293b)',
         fontFamily: "'Inter', 'Segoe UI', sans-serif",
         paddingBottom: '40px',
+        maxWidth: !estVraiSmartphone && modeMobile ? '420px' : '100%',
+        margin: !estVraiSmartphone && modeMobile ? '0 auto' : '0',
+        borderLeft: !estVraiSmartphone && modeMobile ? '2px solid var(--border-color, #cbd5e1)' : 'none',
+        borderRight: !estVraiSmartphone && modeMobile ? '2px solid var(--border-color, #cbd5e1)' : 'none',
+        boxShadow: !estVraiSmartphone && modeMobile ? '0 10px 35px rgba(0, 0, 0, 0.18)' : 'none',
+        transition: 'max-width 0.3s ease',
       }}
     >
       <header
@@ -399,6 +429,50 @@ const EspaceChefCentre = () => {
           >
             🚪 Déconnexion
           </button>
+
+          <button
+            type="button"
+            disabled={estVraiSmartphone}
+            onClick={() => {
+              if (!estVraiSmartphone) {
+                setModeMobile((prev) => !prev);
+              }
+            }}
+            title={
+              estVraiSmartphone
+                ? "Mode PC désactivé sur smartphone"
+                : modeMobile
+                ? "Revenir à l'affichage PC"
+                : "Basculer en affichage Mobile"
+            }
+            style={{
+              width: '38px',
+              height: '38px',
+              borderRadius: '8px',
+              border: estVraiSmartphone
+                ? '1px solid var(--border-color, #e2e8f0)'
+                : modeMobile
+                ? '1.5px solid #118a62'
+                : '1px solid var(--border-color, #e2e8f0)',
+              backgroundColor: estVraiSmartphone
+                ? 'var(--bg-input, #f1f5f9)'
+                : modeMobile
+                ? '#e6f6ec'
+                : 'var(--bg-input, #f8faf9)',
+              color: estVraiSmartphone ? '#94a3b8' : modeMobile ? '#118a62' : 'var(--text-primary, #1e293b)',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              fontSize: '1.15rem',
+              cursor: estVraiSmartphone ? 'not-allowed' : 'pointer',
+              opacity: estVraiSmartphone ? 0.45 : 1,
+              transition: 'all 0.2s ease',
+            }}
+          >
+            {estVraiSmartphone || modeMobile ? '💻' : '📱'}
+          </button>
+
+
         </div>
       </header>
 

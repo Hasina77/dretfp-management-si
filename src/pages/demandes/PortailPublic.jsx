@@ -25,6 +25,31 @@ export default function PortailPublic() {
     localStorage.setItem('dretfp_theme', theme);
   }, [theme]);
 
+
+  const [estVraiSmartphone, setEstVraiSmartphone] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    return window.innerWidth <= 768 || /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+  });
+
+  const [modeMobile, setModeMobile] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    return window.innerWidth <= 768 || /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+  });
+
+  useEffect(() => {
+    const handleResize = () => {
+      const mobileDetecte = window.innerWidth <= 768 || /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+      setEstVraiSmartphone(mobileDetecte);
+      if (mobileDetecte) {
+        setModeMobile(true); 
+      }
+    };
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, []);
+
+
+
   const [loginIdentifiant, setLoginIdentifiant] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
 
@@ -322,14 +347,27 @@ export default function PortailPublic() {
 
 
   return (
-    <div style={{ minHeight: '100vh', backgroundColor: 'var(--bg-app, #f3f6f4)', color: 'var(--text-primary, #1e293b)', fontFamily: "'Inter', 'Segoe UI', sans-serif", paddingBottom: '50px' }}>
+    <div 
+      style={{
+        minHeight: '100vh', 
+        backgroundColor: 'var(--bg-app, #f3f6f4)', 
+        color: 'var(--text-primary, #1e293b)', 
+        fontFamily: "'Inter', 'Segoe UI', sans-serif", 
+        paddingBottom: '50px', 
+        maxWidth: !estVraiSmartphone && modeMobile ? '420px' : '100%',
+        margin: !estVraiSmartphone && modeMobile ? '0 auto' : '0',
+        borderLeft: !estVraiSmartphone && modeMobile ? '2px solid var(--border-color, #cbd5e1)' : 'none',
+        borderRight: !estVraiSmartphone && modeMobile ? '2px solid var(--border-color, #cbd5e1)' : 'none',
+        boxShadow: !estVraiSmartphone && modeMobile ? '0 10px 35px rgba(0, 0, 0, 0.18)' : 'none',
+        transition: 'max-width 0.3s ease', 
+      }}>
       
       <nav style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '14px 32px', backgroundColor: 'var(--bg-header, #ffffff)', borderBottom: '1px solid var(--border-color, #e2e8f0)', position: 'sticky', top: 0, zIndex: 50 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
           <img src={logoDretfp} alt="Logo DRETFP" style={{ width: '40px', height: '40px', borderRadius: '50%', objectFit: 'cover', border: '2px solid #118a62' }} />
           <div>
             <div style={{ fontWeight: '800', fontSize: '1.05rem' }}>DRETFP AMORON’I MANIA</div>
-            <div style={{ fontSize: '0.75rem', color: '#118a62', fontWeight: '600' }}>Portail Officiel des Diplômés & Demandes de Titres</div>
+            <div style={{ fontSize: '0.75rem', color: '#118a62', fontWeight: '600' }}>Portail Officiel des Diplômés et Demandes de Titres</div>
           </div>
         </div>
 
@@ -359,6 +397,71 @@ export default function PortailPublic() {
             <span style={{ width: '22px', height: '2.5px', backgroundColor: 'var(--text-primary, #1e293b)', borderRadius: '2px' }} />
             <span style={{ width: '22px', height: '2.5px', backgroundColor: 'var(--text-primary, #1e293b)', borderRadius: '2px' }} />
           </button>
+
+                    {/* Bouton 3 barres (Menu Hamburger) */}
+          <button
+            type="button"
+            onClick={() => setMenuOuvert(true)}
+            title="Ouvrir le menu"
+            style={{
+              background: 'var(--bg-input, #f8faf9)',
+              border: '1px solid var(--border-color, #e2e8f0)',
+              borderRadius: '8px',
+              padding: '8px 10px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '4px',
+              cursor: 'pointer',
+            }}
+          >
+            <span style={{ width: '22px', height: '2.5px', backgroundColor: 'var(--text-primary, #1e293b)', borderRadius: '2px' }} />
+            <span style={{ width: '22px', height: '2.5px', backgroundColor: 'var(--text-primary, #1e293b)', borderRadius: '2px' }} />
+            <span style={{ width: '22px', height: '2.5px', backgroundColor: 'var(--text-primary, #1e293b)', borderRadius: '2px' }} />
+          </button>
+
+          <button
+            type="button"
+            disabled={estVraiSmartphone}
+            onClick={() => {
+              if (!estVraiSmartphone) {
+                setModeMobile((prev) => !prev);
+              }
+            }}
+            title={
+              estVraiSmartphone
+                ? "Mode PC désactivé sur smartphone"
+                : modeMobile
+                ? "Revenir à l'affichage PC"
+                : "Basculer en affichage Mobile"
+            }
+            style={{
+              width: '38px',
+              height: '38px',
+              borderRadius: '8px',
+              border: estVraiSmartphone
+                ? '1px solid var(--border-color, #e2e8f0)'
+                : modeMobile
+                ? '1.5px solid #118a62'
+                : '1px solid var(--border-color, #e2e8f0)',
+              backgroundColor: estVraiSmartphone
+                ? 'var(--bg-input, #f1f5f9)'
+                : modeMobile
+                ? '#e6f6ec'
+                : 'var(--bg-input, #f8faf9)',
+              color: estVraiSmartphone ? '#94a3b8' : modeMobile ? '#118a62' : 'var(--text-primary, #1e293b)',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              fontSize: '1.15rem',
+              cursor: estVraiSmartphone ? 'not-allowed' : 'pointer',
+              opacity: estVraiSmartphone ? 0.45 : 1,
+              transition: 'all 0.2s ease',
+            }}
+          >
+            {estVraiSmartphone || modeMobile ? '💻' : '📱'}
+          </button>
+
+
         </div>
       </nav>
 
@@ -721,7 +824,7 @@ export default function PortailPublic() {
                     style={{ width: '100%', height: '42px', padding: '0 12px', borderRadius: '6px', border: '1px solid var(--border-color, #dadce0)', backgroundColor: 'var(--bg-input, #fff)', color: 'var(--text-primary, #202124)', boxSizing: 'border-box' }}
                   />
                 </div>
-                
+
                 <div style={{ gridColumn: '1 / span 2' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px', flexWrap: 'wrap', gap: '8px' }}>
                     <label style={{ fontWeight: '700', fontSize: '0.9rem' }}>

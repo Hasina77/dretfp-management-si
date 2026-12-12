@@ -104,11 +104,11 @@ const AuthChefCentre = () => {
         {isLoginMode ? (
           <form onSubmit={handleLoginChef} className="auth-chef-form">
             <div className="form-group-chef">
-              <label>Nom d'utilisateur (Username) ou Email *</label>
+              <label>Nom d'utilisateur ou Email </label>
               <input type="text" value={username} onChange={(e) => setUsername(e.target.value)} placeholder="Ex: chef_ambositra" required disabled={loading} />
             </div>
             <div className="form-group-chef">
-              <label>Mot de passe terrain *</label>
+              <label>Mot de passe </label>
               <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="••••••••" required disabled={loading} />
             </div>
 
@@ -137,11 +137,11 @@ const AuthChefCentre = () => {
         ) : (
           <form onSubmit={handleRegisterChef} className="auth-chef-form">
             <div className="form-group-chef">
-              <label>Username Officiel (Fourni par l'Admin) *</label>
+              <label>Username Officiel (Fourni par l'Admin) </label>
               <input type="text" value={username} onChange={(e) => setUsername(e.target.value)} placeholder="Ex: chef_ambositra" required disabled={loading} />
             </div>
             <div className="form-group-chef">
-              <label>Adresse E-mail Professionnelle *</label>
+              <label>Adresse E-mail Professionnelle </label>
               <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="responsable@centre.mg" required disabled={loading} />
             </div>
             <div className="form-group-chef">
