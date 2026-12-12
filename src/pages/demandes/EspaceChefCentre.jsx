@@ -29,7 +29,7 @@ const EspaceChefCentre = () => {
   const [mesDocumentsEnvoyes, setMesDocumentsEnvoyes] = useState([]);
 
   const idEtabConnecte = localStorage.getItem('centre_affectation') || localStorage.getItem('id_etablissement') || '';
-  const usernameChefConnecte = localStorage.getItem('user_username') || localStorage.getItem('username') || 'chef_terrain';
+  const usernameChefConnecte = localStorage.getItem('user_username') || localStorage.getItem('username') || 'chef_centre';
 
   const [nouveauCandidat, setNouveauCandidat] = useState({
     im_apprenant: '',

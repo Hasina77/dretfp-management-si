@@ -398,27 +398,6 @@ export default function PortailPublic() {
             <span style={{ width: '22px', height: '2.5px', backgroundColor: 'var(--text-primary, #1e293b)', borderRadius: '2px' }} />
           </button>
 
-                    {/* Bouton 3 barres (Menu Hamburger) */}
-          <button
-            type="button"
-            onClick={() => setMenuOuvert(true)}
-            title="Ouvrir le menu"
-            style={{
-              background: 'var(--bg-input, #f8faf9)',
-              border: '1px solid var(--border-color, #e2e8f0)',
-              borderRadius: '8px',
-              padding: '8px 10px',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '4px',
-              cursor: 'pointer',
-            }}
-          >
-            <span style={{ width: '22px', height: '2.5px', backgroundColor: 'var(--text-primary, #1e293b)', borderRadius: '2px' }} />
-            <span style={{ width: '22px', height: '2.5px', backgroundColor: 'var(--text-primary, #1e293b)', borderRadius: '2px' }} />
-            <span style={{ width: '22px', height: '2.5px', backgroundColor: 'var(--text-primary, #1e293b)', borderRadius: '2px' }} />
-          </button>
-
           <button
             type="button"
             disabled={estVraiSmartphone}
