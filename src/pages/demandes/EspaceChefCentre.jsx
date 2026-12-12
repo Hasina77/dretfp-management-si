@@ -752,7 +752,7 @@ const EspaceChefCentre = () => {
               </div>
 
               <div>
-                <label style={{ fontSize: '0.8rem', fontWeight: '600' }}>Métier *</label>
+                <label style={{ fontSize: '0.8rem', fontWeight: '600' }}>Métier </label>
                 <select
                   required
                   value={nouveauCandidat.metier_id}
