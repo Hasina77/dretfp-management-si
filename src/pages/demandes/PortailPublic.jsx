@@ -1,246 +1,791 @@
 import React, { useState, useEffect } from 'react';
-import axios from 'axios';
+import { useNavigate } from 'react-router-dom';
+import API from '../../services/api';
 import logoDretfp from '/src/assets/images/logo.jpeg';
 
-export default function PortailPublic({ listeEtablissements, etablissementsOptions }) {
-  const [matricule, setMatricule] = useState('');
-  const [nom, setNom] = useState('');
-  const [prenom, setPrenom] = useState('');
-  const [session, setSession] = useState(2026);
-  const [typeDoc, setTypeDoc] = useState('ATTESTATION');
-  
+export default function PortailPublic() {
+  const navigate = useNavigate();
+
+  const [etudiantConnecte, setEtudiantConnecte] = useState(() => {
+    try {
+      const saved = localStorage.getItem('dretfp_etudiant');
+      return saved ? JSON.parse(saved) : null;
+    } catch {
+      return null;
+    }
+  });
+
+  const [authTab, setAuthTab] = useState('login');
+  const [menuOuvert, setMenuOuvert] = useState(false);
+
+  const [theme, setTheme] = useState(() => localStorage.getItem('dretfp_theme') || 'light');
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme);
+    localStorage.setItem('dretfp_theme', theme);
+  }, [theme]);
+
+  const [loginIdentifiant, setLoginIdentifiant] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
+
+  const [regIm, setRegIm] = useState('');
+  const [regNom, setRegNom] = useState('');
+  const [regEmail, setRegEmail] = useState('');
+  const [regCin, setRegCin] = useState('');
+  const [regPassword, setRegPassword] = useState('');
+
+  const [verifStatut, setVerifStatut] = useState({
+    loading: false,
+    verifie: false,
+    existe: false,
+    estMajeur: false,
+    age: 0,
+    nomOfficiel: '',
+  });
+
+  const [session, setSession] = useState(new Date().getFullYear());
+  const [documentsCoches, setDocumentsCoches] = useState(['ATTESTATION']);
   const [etablissementId, setEtablissementId] = useState('');
-  const [centresLocaux, setCentresLocaux] = useState([]);
+  const [listeCentres, setListeCentres] = useState([]);
+  const [mesDemandes, setMesDemandes] = useState([]);
 
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState({ type: '', text: '' });
 
+  const TYPES_DOCUMENTS_DISPONIBLES = [
+    { id: 'ATTESTATION', label: 'Attestation de Réussite', desc: 'Document provisoire officiel attestant l’admission' },
+    { id: 'RELEVE DE NOTES', label: 'Relevé de Notes Officiel', desc: 'Détail certifié des notes obtenues par matière' },
+    { id: 'DIPLOME', label: 'Diplôme Définitif (CFA / CAP / BEP)', desc: 'Titre original délivré par la DRETFP' },
+  ];
+
   useEffect(() => {
-    const injecterEtChargerCentres = async () => {
+    const chargerEtablissements = async () => {
       try {
-        const response = await axios.get('https://purplish-smother-germicide.ngrok-free.dev/api/demandes/recevoir-enligne', {
-          headers: {
-            'Content-Type': 'application/json'
-          }
-        });
-        if (Array.isArray(response.data)) {
-          setCentresLocaux(response.data);
+        const res = await API.get('/etablissements/liste');
+        if (Array.isArray(res.data)) {
+          setListeCentres(res.data);
         }
       } catch (err) {
-        console.error("⚠️ Erreur de chargement des centres :", err);
+        console.error("⚠️ Erreur chargement établissements :", err);
       }
     };
-    injecterEtChargerCentres();
+    chargerEtablissements();
   }, []);
 
-  const handleSoumettreFormulaire = async (e) => {
-    e.preventDefault();
-
-    const imPropre = String(matricule).trim().toUpperCase();
-
-    if (!imPropre || !nom) {
-      setMessage({ type: 'error', text: "⚠️ Le numéro matricule (IM) et le nom de l'apprenant sont obligatoires." });
+  useEffect(() => {
+    const imClean = regIm.trim().toUpperCase();
+    if (imClean.length < 12) {
+      setVerifStatut({ loading: false, verifie: false, existe: false, estMajeur: false, age: 0, nomOfficiel: '' });
       return;
     }
 
-    let structureValide = true;
-
-    if (imPropre.length !== 12) {
-      structureValide = false;
-    }
-    else if (imPropre.charAt(3) !== '-' || imPropre.charAt(8) !== '-') {
-      structureValide = false;
-    }
-    else {
-      const caracteresDuMilieu = imPropre.substring(4, 8); 
-      if (isNaN(caracteresDuMilieu) || caracteresDuMilieu.includes(' ')) {
-        structureValide = false;
+    const timer = setTimeout(async () => {
+      setVerifStatut((prev) => ({ ...prev, loading: true }));
+      try {
+        const res = await API.get(`/auth/verifier-apprenant/${encodeURIComponent(imClean)}`);
+        if (res.data?.existe) {
+          setVerifStatut({
+            loading: false,
+            verifie: true,
+            existe: true,
+            estMajeur: Boolean(res.data.est_majeur),
+            age: res.data.age || 0,
+            nomOfficiel: `${res.data.nom_apprenant || ''} ${res.data.prenom_apprenant || ''}`.trim(),
+          });
+          if (!regNom && res.data.nom_apprenant) {
+            setRegNom(res.data.nom_apprenant);
+          }
+        } else {
+          setVerifStatut({ loading: false, verifie: true, existe: false, estMajeur: false, age: 0, nomOfficiel: '' });
+        }
+      } catch {
+        setVerifStatut({ loading: false, verifie: false, existe: false, estMajeur: false, age: 0, nomOfficiel: '' });
       }
+    }, 450);
+
+    return () => clearTimeout(timer);
+  }, [regIm]);
+
+  const chargerDemandesEtudiant = async (im) => {
+    if (!im) return;
+    try {
+      const res = await API.get('/demandes/liste');
+      if (Array.isArray(res.data)) {
+        const propres = res.data.filter(
+          (d) => String(d.im_apprenant || '').trim().toUpperCase() === im.trim().toUpperCase()
+        );
+        setMesDemandes(propres);
+      }
+    } catch (err) {
+      console.error("Erreur chargement historique demandes étudiant :", err);
+    }
+  };
+
+  useEffect(() => {
+    if (etudiantConnecte?.im_apprenant) {
+      chargerDemandesEtudiant(etudiantConnecte.im_apprenant);
+    }
+  }, [etudiantConnecte]);
+
+  const toggleDocumentCoche = (docId) => {
+    setDocumentsCoches((prev) =>
+      prev.includes(docId) ? prev.filter((item) => item !== docId) : [...prev, docId]
+    );
+  };
+
+  const toggleToutCocherDocuments = (checked) => {
+    if (checked) {
+      setDocumentsCoches(TYPES_DOCUMENTS_DISPONIBLES.map((d) => d.id));
+    } else {
+      setDocumentsCoches([]);
+    }
+  };
+
+  const handleCreerCompteApprenant = async (e) => {
+    e.preventDefault();
+    setMessage({ type: '', text: '' });
+
+    const imPropre = regIm.trim().toUpperCase();
+    if (!/^.{3}-\d{4}-.{3}$/.test(imPropre)) {
+      setMessage({ type: 'error', text: "❌ Format de matricule invalide. Structure exigée : XXX-0000-XXX." });
+      return;
     }
 
-    if (!structureValide) {
-      setMessage({ 
-        type: 'error', 
-        text: `Structure non conforme ! Format exigé : XXX-0000-XXX (Ex: 1HG-0000-DRT). Les 4 caractères du milieu doivent être strictement des CHIFFRES.` 
+    if (verifStatut.verifie && !verifStatut.existe) {
+      setMessage({
+        type: 'error',
+        text: "❌ Création refusée : Ce numéro matricule n'existe pas dans la base officielle de la DRETFP.",
       });
       return;
     }
 
+    if (verifStatut.estMajeur && !/^\d{12}$/.test(regCin.trim())) {
+      setMessage({
+        type: 'error',
+        text: `⚠️ Vous avez ${verifStatut.age} ans (majeur) : veuillez saisir votre numéro CIN valide à 12 chiffres.`,
+      });
+      return;
+    }
+
+    setLoading(true);
+    try {
+      const res = await API.post('/auth/register-apprenant', {
+        im_apprenant: imPropre,
+        nom_apprenant: regNom.trim().toUpperCase(),
+        email: regEmail.trim().toLowerCase(),
+        cin: verifStatut.estMajeur ? regCin.trim() : null,
+        password: regPassword,
+      });
+
+      setMessage({
+        type: 'success',
+        text: res.data?.message || "✅ Compte créé avec succès ! Vous pouvez maintenant vous connecter.",
+      });
+      setLoginIdentifiant(imPropre);
+      setRegPassword('');
+      setAuthTab('login');
+    } catch (err) {
+      setMessage({
+        type: 'error',
+        text: err.response?.data?.detail || "❌ Échec de la création du compte.",
+      });
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleConnexionApprenant = async (e) => {
+    e.preventDefault();
+    setMessage({ type: '', text: '' });
+    setLoading(true);
+
+    try {
+      const res = await API.post('/auth/login-apprenant', {
+        identifiant: loginIdentifiant.trim(),
+        password: loginPassword,
+      });
+
+      if (res.data?.apprenant) {
+        localStorage.setItem('dretfp_etudiant', JSON.stringify(res.data.apprenant));
+        setEtudiantConnecte(res.data.apprenant);
+        setLoginPassword('');
+        setMessage({ type: '', text: '' });
+      }
+    } catch (err) {
+      setMessage({
+        type: 'error',
+        text: err.response?.data?.detail || "❌ Identifiant ou mot de passe incorrect.",
+      });
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleDeconnexionEtudiant = () => {
+    localStorage.removeItem('dretfp_etudiant');
+    setEtudiantConnecte(null);
+    setMesDemandes([]);
+    setMenuOuvert(false);
+    setMessage({ type: '', text: '' });
+  };
+
+  const handleSoumettreFormulaire = async (e) => {
+    e.preventDefault();
     if (!etablissementId) {
       setMessage({ type: 'error', text: "⚠️ Veuillez sélectionner votre établissement d'origine." });
       return;
     }
+    if (documentsCoches.length === 0) {
+      setMessage({ type: 'error', text: "⚠️ Veuillez cocher au moins un document à demander." });
+      return;
+    }
+
+    const centreObj = listeCentres.find(
+      (c) => String(c.id_etablissement ?? c.id ?? c.id_centre) === String(etablissementId)
+    );
+    const nomCentreTexte = centreObj?.nom_etablissement || centreObj?.nom || 'CENTRE REGIONAL DRETFP';
+
     setLoading(true);
     setMessage({ type: '', text: '' });
 
-    
-    let nomCentreTexte = "CENTRE REGIONAL DRETFP";
-    
-    const idSelectionne = etablissementId ? etablissementId.toString().trim() : "";
-
-    if (idSelectionne === "1") nomCentreTexte = "LTP AMBOSITRA";
-    if (idSelectionne === "2") nomCentreTexte = "LTP FANDRIANA";
-
-    const payload = {
-      im_apprenant: String(imPropre), 
-      nom_apprenant: String(nom).trim().toUpperCase(),
-      prenom_apprenant: String(prenom).trim(),
-      session: parseInt(session, 10) || 2026,
-      type_document: String(typeDoc).toUpperCase(),
-      centre_examen: String(nomCentreTexte).trim().toUpperCase()
-    };
-
     try {
-      const response = await axios.post('https://purplish-smother-germicide.ngrok-free.dev/api/demandes/recevoir-enligne', payload, {
-        headers: {
-          'Content-Type': 'application/json',
-          'ngrok-skip-browser-warning': 'true'
-        }
+      await Promise.all(
+        documentsCoches.map((docType) =>
+          API.post('/demandes/recevoir-enligne', {
+            im_apprenant: etudiantConnecte.im_apprenant,
+            nom_apprenant: etudiantConnecte.nom_complet,
+            session: parseInt(session, 10) || new Date().getFullYear(),
+            type_document: String(docType).toUpperCase(),
+            centre_examen: nomCentreTexte.trim().toUpperCase(),
+          })
+        )
+      );
+
+      setMessage({
+        type: 'success',
+        text: `🎉 ${documentsCoches.length} demande(s) enregistrée(s) avec succès ! Vous recevrez un e-mail sur ${etudiantConnecte.email} dès que vos documents seront prêts.`,
       });
-      
-      if (response.data.status === 'success' || response.data) {
-        setMessage({ 
-          type: 'success', 
-          text: `🎉 Succès ! Votre demande de ${typeDoc.toLowerCase()} a été enregistrée à la DRETFP. Statut : En attente.` 
-        });
-        setMatricule('');
-        setNom('');
-        setPrenom('');
-        setEtablissementId('');
-      }
+            setDocumentsCoches(['ATTESTATION']);
+      chargerDemandesEtudiant(etudiantConnecte.im_apprenant);
     } catch (err) {
-      console.error(err);
-      setMessage({ type: 'error', text: `❌ Rejet : ${err.response?.data?.detail || "Erreur technique de transmission."}` });
+      setMessage({
+        type: 'error',
+        text: err.response?.data?.detail || "❌ Une ou plusieurs demandes existent déjà ou ont été rejetées.",
+      });
     } finally {
       setLoading(false);
     }
   };
 
   return (
-    <div style={{ backgroundColor: '#f8f9fa', minHeight: '100vh', fontFamily: "'Poppins', 'Segoe UI', sans-serif", color: '#202124' }}>
-      <nav style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '15px 40px', backgroundColor: '#ffffff', boxShadow: '0 2px 4px rgba(0,0,0,0.05)' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-          <img src={logoDretfp} alt="Logo" style={{ width: '35px', height: '34px', borderRadius: '4px' }} />
-          <span style={{ fontWeight: 'bold', color: '#3c4043', fontSize: '1.15rem', whiteSpace: 'nowrap' }}>DRETFP AMORON'I MANIA</span>
+    <div style={{ minHeight: '100vh', backgroundColor: 'var(--bg-app, #f3f6f4)', color: 'var(--text-primary, #1e293b)', fontFamily: "'Inter', 'Segoe UI', sans-serif", paddingBottom: '50px' }}>
+      
+      <nav style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '14px 32px', backgroundColor: 'var(--bg-header, #ffffff)', borderBottom: '1px solid var(--border-color, #e2e8f0)', position: 'sticky', top: 0, zIndex: 50 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+          <img src={logoDretfp} alt="Logo DRETFP" style={{ width: '40px', height: '40px', borderRadius: '50%', objectFit: 'cover', border: '2px solid #118a62' }} />
+          <div>
+            <div style={{ fontWeight: '800', fontSize: '1.05rem' }}>DRETFP AMORON’I MANIA</div>
+            <div style={{ fontSize: '0.75rem', color: '#118a62', fontWeight: '600' }}>Portail Officiel des Diplômés & Demandes de Titres</div>
+          </div>
         </div>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', cursor: 'pointer' }}>
-          <div style={{ width: '24px', height: '3px', backgroundColor: '#333' }}></div>
-          <div style={{ width: '24px', height: '3px', backgroundColor: '#333' }}></div>
-          <div style={{ width: '24px', height: '3px', backgroundColor: '#333' }}></div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+          {etudiantConnecte && (
+            <span style={{ fontSize: '0.82rem', fontWeight: '700', color: '#118a62', backgroundColor: '#e6f6ec', padding: '6px 12px', borderRadius: '20px' }}>
+              👤 {etudiantConnecte.im_apprenant}
+            </span>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setMenuOuvert(true)}
+            title="Ouvrir le menu"
+            style={{
+              background: 'var(--bg-input, #f8faf9)',
+              border: '1px solid var(--border-color, #e2e8f0)',
+              borderRadius: '8px',
+              padding: '8px 10px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '4px',
+              cursor: 'pointer',
+            }}
+          >
+            <span style={{ width: '22px', height: '2.5px', backgroundColor: 'var(--text-primary, #1e293b)', borderRadius: '2px' }} />
+            <span style={{ width: '22px', height: '2.5px', backgroundColor: 'var(--text-primary, #1e293b)', borderRadius: '2px' }} />
+            <span style={{ width: '22px', height: '2.5px', backgroundColor: 'var(--text-primary, #1e293b)', borderRadius: '2px' }} />
+          </button>
         </div>
       </nav>
 
-      <div style={{ maxWidth: '850px', margin: '40px auto', padding: '0 20px', textAlign: 'center' }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '10px', marginBottom: '10px' }}>
-          <div style={{ width: '50px', height: '1px', backgroundColor: '#70757a' }}></div>
-          <span style={{ fontSize: '0.95rem', fontWeight: '600', color: '#5f6368', textTransform: 'uppercase', letterSpacing: '1px' }}>Demandes de Titres</span>
-          <div style={{ width: '50px', height: '1px', backgroundColor: '#70757a' }}></div>
-        </div>
-
-        <h1 style={{ fontSize: '2.2rem', fontWeight: '700', marginBottom: '25px', color: '#002f6c' }}>
-          Tous les Apprenants doivent compléter les informations 
-        </h1>
-
-        <div style={{ backgroundColor: '#ffffff', borderRadius: '12px', padding: '35px', boxShadow: '0 4px 20px rgba(0,0,0,0.06)', textAlign: 'left', marginTop: '30px' }}>
-          {message.text && (
-            <div style={{ 
-              padding: '14px 20px', borderRadius: '6px', marginBottom: '25px', fontWeight: '600', fontSize: '0.92rem',
-              backgroundColor: message.type === 'success' ? '#e6f4ea' : '#fce8e6',
-              color: message.type === 'success' ? '#137333' : '#c5221f',
-              border: `1px solid ${message.type === 'success' ? '#ceead6' : '#fad2cf'}`
-            }}>
-              {message.text}
-            </div>
-          )}
-
-          <form onSubmit={handleSoumettreFormulaire} style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '20px' }}>
-            <div style={{ gridColumn: '1 / span 2' }}>
-              <label style={{ display: 'block', marginBottom: '6px', fontWeight: '600', fontSize: '0.88rem', color: '#3c4043' }}>Numéro Matricule (IM) :</label>
-              <input 
-                type="text" 
-                placeholder="Ex: 1CF-0000-BEP" 
-                value={matricule} 
-                onChange={(e) => setMatricule(e.target.value)}
-                style={{ width: '100%', height: '38px', padding: '0 10px', borderRadius: '4px', border: '1px solid #dadce0', boxSizing: 'border-box' }}
-              />
-            </div>
-
+      {menuOuvert && (
+        <div
+          onClick={() => setMenuOuvert(false)}
+          style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(15, 23, 42, 0.45)', backdropFilter: 'blur(3px)', zIndex: 1000, display: 'flex', justifyContent: 'flex-end' }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{ width: '310px', maxWidth: '85vw', height: '100%', backgroundColor: 'var(--bg-card, #ffffff)', borderLeft: '1px solid var(--border-color, #e2e8f0)', padding: '24px', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', boxShadow: '-8px 0 24px rgba(0,0,0,0.18)', textAlign: 'left' }}
+          >
             <div>
-              <label style={{ display: 'block', marginBottom: '6px', fontWeight: '600', fontSize: '0.88rem', color: '#3c4043' }}>Nom de l'Apprenant :</label>
-              <input 
-                type="text" 
-                placeholder="Ex: RAKOTO" 
-                value={nom} 
-                onChange={(e) => setNom(e.target.value)}
-                style={{ width: '100%', height: '42px', padding: '0 12px', borderRadius: '6px', border: '1px solid #dadce0', boxSizing: 'border-box', textTransform: 'uppercase', fontSize: '0.92rem' }}
-              />
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid var(--border-color, #e2e8f0)', paddingBottom: '14px', marginBottom: '18px' }}>
+                <span style={{ fontWeight: '800', fontSize: '1rem', color: '#118a62' }}>Menu Portail DRETFP</span>
+                <button
+                  type="button"
+                  onClick={() => setMenuOuvert(false)}
+                  style={{ background: 'none', border: 'none', fontSize: '1.3rem', cursor: 'pointer', color: 'var(--text-primary, #1e293b)' }}
+                >
+                  ✕
+                </button>
+              </div>
+
+              {etudiantConnecte && (
+                <div style={{ backgroundColor: 'var(--bg-input, #f8faf9)', padding: '12px', borderRadius: '8px', border: '1px solid var(--border-color, #e2e8f0)', marginBottom: '18px', fontSize: '0.82rem' }}>
+                  <div style={{ fontWeight: '800', fontSize: '0.9rem' }}>{etudiantConnecte.nom_complet}</div>
+                  <div style={{ color: '#118a62', fontWeight: '700', marginTop: '2px' }}>IM : {etudiantConnecte.im_apprenant}</div>
+                  <div style={{ color: 'var(--text-secondary, #64748b)', marginTop: '2px' }}>{etudiantConnecte.email}</div>
+                  {etudiantConnecte.cin && (
+                    <div style={{ color: 'var(--text-secondary, #64748b)', marginTop: '2px' }}>CIN : {etudiantConnecte.cin}</div>
+                  )}
+                </div>
+              )}
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                <div style={{ backgroundColor: 'var(--bg-input, #f8faf9)', padding: '12px', borderRadius: '8px', border: '1px solid var(--border-color, #e2e8f0)', fontSize: '0.8rem', lineHeight: '1.5' }}>
+                  <div style={{ fontWeight: '700', color: '#118a62', marginBottom: '4px' }}>ℹ️ Pièces exigées pour le retrait :</div>
+                  <div>• Copie CIN (si ≥ 18 ans) ou Acte de naissance</div>
+                  <div>• Numéro d'inscription</div>
+                  <div>• E-mail de notification de fin d’édition</div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setTheme((prev) => (prev === 'light' ? 'dark' : 'light'))}
+                  style={{ textAlign: 'left', padding: '10px 14px', borderRadius: '8px', border: '1px solid var(--border-color, #e2e8f0)', backgroundColor: 'var(--bg-input, #f8faf9)', color: 'var(--text-primary, #1e293b)', fontWeight: '600', cursor: 'pointer', marginTop: '6px' }}
+                >
+                  {theme === 'light' ? '🌙 Activer le Mode Sombre' : '☀️ Activer le Mode Clair'}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => navigate('/login')}
+                  style={{ textAlign: 'left', padding: '10px 14px', borderRadius: '8px', border: '1px solid var(--border-color, #e2e8f0)', backgroundColor: 'transparent', color: 'var(--text-secondary, #64748b)', fontWeight: '600', cursor: 'pointer' }}
+                >
+                  🏛️ Espace Administration / Chef de Centre
+                </button>
+              </div>
             </div>
 
-            <div>
-              <label style={{ display: 'block', marginBottom: '6px', fontWeight: '600', fontSize: '0.88rem', color: '#3c4043' }}>Prénoms :</label>
-              <input 
-                type="text" 
-                placeholder="Ex: Jean" 
-                value={prenom} 
-                onChange={(e) => setPrenom(e.target.value)}
-                style={{ width: '100%', height: '42px', padding: '0 12px', borderRadius: '6px', border: '1px solid #dadce0', boxSizing: 'border-box', fontSize: '0.92rem' }}
-              />
-            </div>
-
-            <div style={{ gridColumn: '1 / span 2' }}>
-              <label style={{ display: 'block', marginBottom: '6px', fontWeight: '600', fontSize: '0.88rem', color: '#3c4043' }}>
-                Établissement d'Origine :
-              </label>
-              <select
-                value={etablissementId}
-                onChange={(e) => setEtablissementId(e.target.value)}
-                style={{ width: '100%', height: '42px', padding: '0 12px', borderRadius: '6px', border: '1px solid #dadce0', backgroundColor: '#fff', fontSize: '0.92rem' }}
-              >
-                <option value="">-- Sélectionnez votre centre d'études --</option>
-                
-                <option value="1">LTP Ambositra</option>
-                <option value="2">LTP FANDRIANA</option>
-                
-              </select>
-            </div>
-
-
-            <div>
-              <label style={{ display: 'block', marginBottom: '6px', fontWeight: '600', fontSize: '0.88rem', color: '#3c4043' }}>Session :</label>
-              <input 
-                type="number" 
-                value={session} 
-                onChange={(e) => setSession(e.target.value)}
-                style={{ width: '100%', height: '42px', padding: '0 12px', borderRadius: '6px', border: '1px solid #dadce0', boxSizing: 'border-box' }}
-              />
-            </div>
-
-            <div>
-              <label style={{ display: 'block', marginBottom: '6px', fontWeight: '600', fontSize: '0.88rem', color: '#3c4043' }}>Type de document :</label>
-              <select
-                value={typeDoc}
-                onChange={(e) => setTypeDoc(e.target.value)}
-                style={{ width: '100%', height: '42px', padding: '0 12px', borderRadius: '6px', border: '1px solid #dadce0', backgroundColor: '#fff' }}
-              >
-                <option value="">-- Sélectionner le document demandé --</option>
-                <option value="ATTESTATION">ATTESTATION</option>
-                <option value="DIPLOME">DIPLÔME</option>
-                <option value="Relevé de notes">RELEVE DE NOTES</option>
-              </select>
-            </div>
-
-            <div style={{ gridColumn: '1 / span 2', marginTop: '15px' }}>
+            {etudiantConnecte && (
               <button
-                type="submit"
-                disabled={loading}
-                style={{ width: '100%', height: '46px', backgroundColor: '#002f6c', color: '#fff', border: 'none', borderRadius: '6px', fontWeight: '600', fontSize: '0.95rem', cursor: loading ? 'not-allowed' : 'pointer', opacity: loading ? 0.7 : 1 }}
+                type="button"
+                onClick={handleDeconnexionEtudiant}
+                style={{ width: '100%', padding: '11px', borderRadius: '8px', border: 'none', backgroundColor: '#dc2626', color: '#ffffff', fontWeight: '700', cursor: 'pointer' }}
               >
-                {loading ? "Transmission en cours..." : " Envoyer ma Demande en Ligne"}
+                🚪 Se déconnecter
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      <div style={{ maxWidth: '860px', margin: '36px auto', padding: '0 20px' }}>
+        {message.text && (
+          <div style={{
+            padding: '14px 18px',
+            borderRadius: '10px',
+            marginBottom: '22px',
+            fontWeight: '600',
+            fontSize: '0.88rem',
+            backgroundColor: message.type === 'success' ? '#dcfce7' : '#fee2e2',
+            color: message.type === 'success' ? '#166534' : '#991b1b',
+            border: `1px solid ${message.type === 'success' ? '#86efac' : '#fca5a5'}`,
+          }}>
+            {message.text}
+          </div>
+        )}
+
+        {!etudiantConnecte ? (
+          <div style={{ maxWidth: '520px', margin: '0 auto', backgroundColor: 'var(--bg-card, #ffffff)', borderRadius: '14px', border: '1px solid var(--border-color, #e2e8f0)', padding: '30px', boxShadow: '0 8px 24px rgba(15, 23, 42, 0.06)' }}>
+            <div style={{ textAlign: 'center', marginBottom: '22px' }}>
+              <h2 style={{ margin: '0 0 6px 0', fontSize: '1.35rem', fontWeight: '800', color: '#118a62' }}>
+                Espace Personnel du Diplômé
+              </h2>
+              <p style={{ margin: 0, fontSize: '0.84rem', color: 'var(--text-secondary, #64748b)' }}>
+                Créez votre compte officiel (réservé aux candidats enregistrés dans la base DRETFP) pour commander et suivre vos titres.
+              </p>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', backgroundColor: 'var(--bg-input, #f8faf9)', padding: '5px', borderRadius: '10px', marginBottom: '22px' }}>
+              <button
+                type="button"
+                onClick={() => { setAuthTab('login'); setMessage({ type: '', text: '' }); }}
+                style={{
+                  padding: '10px',
+                  borderRadius: '8px',
+                  border: 'none',
+                  fontWeight: '700',
+                  fontSize: '0.85rem',
+                  cursor: 'pointer',
+                  backgroundColor: authTab === 'login' ? '#118a62' : 'transparent',
+                  color: authTab === 'login' ? '#ffffff' : 'var(--text-primary, #1e293b)',
+                }}
+                            >
+                🔐 Se connecter
+              </button>
+              <button
+                type="button"
+                onClick={() => { setAuthTab('register'); setMessage({ type: '', text: '' }); }}
+                style={{
+                  padding: '10px',
+                  borderRadius: '8px',
+                  border: 'none',
+                  fontWeight: '700',
+                  fontSize: '0.85rem',
+                  cursor: 'pointer',
+                  backgroundColor: authTab === 'register' ? '#118a62' : 'transparent',
+                  color: authTab === 'register' ? '#ffffff' : 'var(--text-primary, #1e293b)',
+                }}
+              >
+                📝 Créer un compte
               </button>
             </div>
-          </form>
-        </div>
+
+            {authTab === 'login' ? (
+              <form onSubmit={handleConnexionApprenant} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                <div>
+                  <label style={{ display: 'block', marginBottom: '6px', fontWeight: '600', fontSize: '0.84rem' }}>
+                    Numéro d'inscription ou Adresse E-mail 
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="Ex: 1CA-0001-DRT ou nom@gmail.com"
+                    value={loginIdentifiant}
+                    onChange={(e) => setLoginIdentifiant(e.target.value)}
+                    style={{ width: '100%', padding: '11px', borderRadius: '8px', border: '1px solid var(--border-color, #cbd5e1)', boxSizing: 'border-box' }}
+                  />
+                </div>
+
+                <div>
+                  <label style={{ display: 'block', marginBottom: '6px', fontWeight: '600', fontSize: '0.84rem' }}>
+                    Mot de passe 
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    placeholder="••••••••"
+                    value={loginPassword}
+                    onChange={(e) => setLoginPassword(e.target.value)}
+                    style={{ width: '100%', padding: '11px', borderRadius: '8px', border: '1px solid var(--border-color, #cbd5e1)', boxSizing: 'border-box' }}
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={loading}
+                  style={{ backgroundColor: '#118a62', color: '#ffffff', border: 'none', borderRadius: '8px', padding: '12px', fontWeight: '700', fontSize: '0.92rem', cursor: 'pointer' }}
+                >
+                  {loading ? 'Connexion en cours...' : '🚀 Accéder à mon espace'}
+                </button>
+              </form>
+            ) : (
+              <form onSubmit={handleCreerCompteApprenant} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                <div>
+                  <label style={{ display: 'block', marginBottom: '6px', fontWeight: '600', fontSize: '0.84rem' }}>
+                    Numéro d'inscription
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={12}
+                    placeholder="Ex: 1CA-0001-DRT"
+                    value={regIm}
+                    onChange={(e) => setRegIm(e.target.value.toUpperCase())}
+                    style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid var(--border-color, #cbd5e1)', boxSizing: 'border-box' }}
+                  />
+                  {verifStatut.loading && (
+                    <div style={{ fontSize: '0.76rem', color: '#0284c7', marginTop: '4px' }}>
+                      ⏳ Vérification dans le registre DRETFP...
+                    </div>
+                  )}
+                  {verifStatut.verifie && !verifStatut.existe && (
+                    <div style={{ fontSize: '0.78rem', color: '#dc2626', fontWeight: '700', marginTop: '4px' }}>
+                      ❌ Numéro d'inscription introuvable dans la base de données officielle.
+                    </div>
+                  )}
+                  {verifStatut.verifie && verifStatut.existe && (
+                    <div style={{ fontSize: '0.78rem', color: '#118a62', fontWeight: '700', marginTop: '4px' }}>
+                      ✅ Candidat reconnu : {verifStatut.nomOfficiel} ({verifStatut.age} ans)
+                    </div>
+                  )}
+                </div>
+
+                <div>
+                  <label style={{ display: 'block', marginBottom: '6px', fontWeight: '600', fontSize: '0.84rem' }}>
+                    Nom de famille 
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="Ex: RAKOTO"
+                    value={regNom}
+                    onChange={(e) => setRegNom(e.target.value)}
+                    style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid var(--border-color, #cbd5e1)', boxSizing: 'border-box', textTransform: 'uppercase' }}
+                  />
+                </div>
+
+                {verifStatut.existe && verifStatut.estMajeur && (
+                  <div style={{ backgroundColor: '#f0fdf4', border: '1px solid #86efac', padding: '12px', borderRadius: '8px' }}>
+                    <label style={{ display: 'block', marginBottom: '6px', fontWeight: '700', fontSize: '0.82rem', color: '#166534' }}>
+                      🪪 Numéro CIN (12 chiffres — Obligatoire car vous avez {verifStatut.age} ans) 
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      maxLength={12}
+                      placeholder="Ex: 201011023456"
+                      value={regCin}
+                      onChange={(e) => setRegCin(e.target.value.replace(/\D/g, '').slice(0, 12))}
+                      style={{ width: '100%', padding: '10px', borderRadius: '6px', border: '1.5px solid #118a62', boxSizing: 'border-box' }}
+                    />
+                  </div>
+                )}
+
+                <div>
+                  <label style={{ display: 'block', marginBottom: '6px', fontWeight: '600', fontSize: '0.84rem' }}>
+                    Adresse E-mail (pour notification de fin de traitement) 
+                  </label>
+                  <input
+                    type="email"
+                    required
+                    placeholder="votre.email@gmail.com"
+                    value={regEmail}
+                    onChange={(e) => setRegEmail(e.target.value)}
+                    style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid var(--border-color, #cbd5e1)', boxSizing: 'border-box' }}
+                  />
+                </div>
+
+                <div>
+                  <label style={{ display: 'block', marginBottom: '6px', fontWeight: '600', fontSize: '0.84rem' }}>
+                    Choisir un mot de passe 
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    placeholder="Minimum 6 caractères"
+                    value={regPassword}
+                    onChange={(e) => setRegPassword(e.target.value)}
+                    style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid var(--border-color, #cbd5e1)', boxSizing: 'border-box' }}
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={loading || (verifStatut.verifie && !verifStatut.existe)}
+                  style={{
+                    backgroundColor: verifStatut.verifie && !verifStatut.existe ? '#94a3b8' : '#118a62',
+                    color: '#ffffff',
+                    border: 'none',
+                    borderRadius: '8px',
+                    padding: '12px',
+                    fontWeight: '700',
+                    fontSize: '0.92rem',
+                    cursor: verifStatut.verifie && !verifStatut.existe ? 'not-allowed' : 'pointer',
+                  }}
+                >
+                  {loading ? 'Création en cours...' : '✅ Valider et créer mon compte'}
+                </button>
+              </form>
+            )}
+          </div>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
+            <div style={{ backgroundColor: 'var(--bg-card, #ffffff)', borderRadius: '12px', border: '1px solid var(--border-color, #e2e8f0)', borderLeft: '5px solid #118a62', padding: '18px 24px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
+              <div>
+                <div style={{ fontSize: '0.75rem', color: '#118a62', fontWeight: '700', textTransform: 'uppercase' }}>
+                  Candidat Authentifié
+                </div>
+                <h2 style={{ margin: '4px 0', fontSize: '1.2rem', fontWeight: '800' }}>{etudiantConnecte.nom_complet}</h2>
+                <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary, #64748b)' }}>
+                  N° d'inscription : <strong>{etudiantConnecte.im_apprenant}</strong> • Notification : <strong>{etudiantConnecte.email}</strong>
+                  {etudiantConnecte.cin && (
+                    <>
+                      {' '}• CIN : <strong>{etudiantConnecte.cin}</strong>
+                    </>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <div style={{ backgroundColor: 'var(--bg-card, #ffffff)', borderRadius: '12px', border: '1px solid var(--border-color, #e2e8f0)', padding: '28px' }}>
+              <h3 style={{ margin: '0 0 18px 0', fontSize: '1.1rem', fontWeight: '700' }}>
+                📄 Sélectionnez les Titres à Demander
+              </h3>
+
+              <form onSubmit={handleSoumettreFormulaire} style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '18px' }}>
+                <div style={{ gridColumn: '1 / span 2' }}>
+                  <label style={{ display: 'block', marginBottom: '6px', fontWeight: '600', fontSize: '0.86rem' }}>
+                    Établissement d’Origine :
+                  </label>
+                  <select
+                    required
+                    value={etablissementId}
+                    onChange={(e) => setEtablissementId(e.target.value)}
+                    style={{ width: '100%', height: '42px', padding: '0 12px', borderRadius: '6px', border: '1px solid var(--border-color, #dadce0)', backgroundColor: 'var(--bg-input, #fff)', color: 'var(--text-primary, #202124)', fontSize: '0.92rem' }}
+                  >
+                    <option value="">-- Sélectionnez votre centre d’études --</option>
+                    {(listeCentres || []).map((c) => (
+                      <option key={c.id_etablissement ?? c.id ?? c.id_centre} value={c.id_etablissement ?? c.id ?? c.id_centre}>
+                        {c.nom_etablissement || c.nom}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div style={{ gridColumn: '1 / span 2' }}>
+                  <label style={{ display: 'block', marginBottom: '6px', fontWeight: '600', fontSize: '0.86rem' }}>
+                    Session d’Examen :
+                  </label>
+                  <input
+                    type="number"
+                    required
+                    min="2000"
+                    max="2035"
+                    value={session}
+                    onChange={(e) => setSession(e.target.value)}
+                    style={{ width: '100%', height: '42px', padding: '0 12px', borderRadius: '6px', border: '1px solid var(--border-color, #dadce0)', backgroundColor: 'var(--bg-input, #fff)', color: 'var(--text-primary, #202124)', boxSizing: 'border-box' }}
+                  />
+                </div>
+
+                <div style={{ gridColumn: '1 / span 2' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px', flexWrap: 'wrap', gap: '8px' }}>
+                    <label style={{ fontWeight: '700', fontSize: '0.88rem' }}>
+                      Types de documents demandés ({documentsCoches.length} sélectionné(s)) :
+                    </label>
+                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '0.82rem', fontWeight: '700', color: '#118a62', cursor: 'pointer', backgroundColor: '#e6f6ec', padding: '5px 12px', borderRadius: '6px' }}>
+                      <input
+                        type="checkbox"
+                        checked={documentsCoches.length === TYPES_DOCUMENTS_DISPONIBLES.length}
+                        onChange={(e) => toggleToutCocherDocuments(e.target.checked)}
+                        style={{ width: '16px', height: '16px', accentColor: '#118a62', cursor: 'pointer' }}
+                      />
+                      <span>Tout cocher</span>
+                    </label>
+                  </div>
+
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                    {TYPES_DOCUMENTS_DISPONIBLES.map((doc) => {
+                      const estCoche = documentsCoches.includes(doc.id);
+                      return (
+                        <label
+                          key={doc.id}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '12px',
+                            padding: '12px 16px',
+                            borderRadius: '8px',
+                            border: estCoche ? '2px solid #118a62' : '1px solid var(--border-color, #e2e8f0)',
+                            backgroundColor: estCoche ? 'rgba(17, 138, 98, 0.08)' : 'var(--bg-input, #f8faf9)',
+                            cursor: 'pointer',
+                            transition: 'all 0.15s ease',
+                          }}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={estCoche}
+                            onChange={() => toggleDocumentCoche(doc.id)}
+                            style={{ width: '18px', height: '18px', accentColor: '#118a62', cursor: 'pointer' }}
+                          />
+                          <div>
+                            <div style={{ fontWeight: '700', fontSize: '0.9rem' }}>{doc.label}</div>
+                            <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary, #64748b)' }}>{doc.desc}</div>
+                          </div>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div style={{ gridColumn: '1 / span 2', marginTop: '12px' }}>
+                  <button
+                    type="submit"
+                    disabled={loading || documentsCoches.length === 0}
+                    style={{
+                      width: '100%',
+                      height: '46px',
+                      backgroundColor: documentsCoches.length === 0 ? '#94a3b8' : '#118a62',
+                      color: '#ffffff',
+                      border: 'none',
+                      borderRadius: '8px',
+                      fontWeight: '700',
+                      fontSize: '0.95rem',
+                      cursor: loading || documentsCoches.length === 0 ? 'not-allowed' : 'pointer',
+                    }}
+                  >
+                    {loading ? '⏳ Transmission en cours...' : `🚀 Envoyer ${documentsCoches.length} Demande(s) en Ligne`}
+                  </button>
+                </div>
+              </form>
+            </div>
+
+            <div style={{ backgroundColor: 'var(--bg-card, #ffffff)', borderRadius: '12px', border: '1px solid var(--border-color, #e2e8f0)', padding: '26px' }}>
+              <h3 style={{ margin: '0 0 14px 0', fontSize: '1.05rem', fontWeight: '700' }}>
+                📊 Suivi de mes Demandes ({mesDemandes.length})
+              </h3>
+
+              {mesDemandes.length === 0 ? (
+                <p style={{ fontSize: '0.85rem', color: 'var(--text-secondary, #64748b)', margin: 0 }}>
+                  Vous n’avez encore déposé aucune demande de titre.
+                </p>
+              ) : (
+                <div style={{ overflowX: 'auto' }}>
+                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.85rem' }}>
+                    <thead>
+                      <tr style={{ backgroundColor: 'var(--bg-input, #f8faf9)', textAlign: 'left', borderBottom: '1px solid var(--border-color, #e2e8f0)' }}>
+                        <th style={{ padding: '10px' }}>Document</th>
+                        <th style={{ padding: '10px' }}>Centre</th>
+                        <th style={{ padding: '10px' }}>Date dépôt</th>
+                        <th style={{ padding: '10px' }}>Statut</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {mesDemandes.map((dem, idx) => {
+                        const st = String(dem.statut || 'EN_ATTENTE').toUpperCase();
+                        const estTermine = st === 'TERMINER' || st === 'TERMINÉ' || st === 'OBTENU';
+                        return (
+                          <tr key={dem.id_demande ?? idx} style={{ borderBottom: '1px solid var(--border-color, #e2e8f0)' }}>
+                            <td style={{ padding: '10px', fontWeight: '700' }}>{dem.type_document}</td>
+                            <td style={{ padding: '10px' }}>{dem.centre_examen}</td>
+                            <td style={{ padding: '10px' }}>{dem.date_depot || 'Récemment'}</td>
+                            <td style={{ padding: '10px' }}>
+                              <span
+                                style={{
+                                  padding: '4px 10px',
+                                  borderRadius: '20px',
+                                  fontSize: '0.76rem',
+                                  fontWeight: '700',
+                                  backgroundColor: estTermine ? '#dcfce7' : '#fef3c7',
+                                  color: estTermine ? '#166534' : '#92400e',
+                                }}
+                              >
+                                {estTermine ? '✅ Terminé (E-mail envoyé)' : `⏳ ${st.replace('_', ' ')}`}
+                              </span>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );
 }
+
+
