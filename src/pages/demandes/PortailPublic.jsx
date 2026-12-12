@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import API from '../../services/api';
 import logoDretfp from '/src/assets/images/logo.jpeg';
+import ModalMotDePasseOublie from '../../components/ModalMotDePasseOublie';
 
 export default function PortailPublic() {
   const navigate = useNavigate();
@@ -41,6 +42,9 @@ export default function PortailPublic() {
     age: 0,
     nomOfficiel: '',
   });
+
+  const [modalResetVisible, setModalResetVisible] = useState(false);
+
 
   const [session, setSession] = useState(new Date().getFullYear());
   const [documentsCoches, setDocumentsCoches] = useState(['ATTESTATION']);
@@ -126,6 +130,10 @@ export default function PortailPublic() {
     }
   }, [etudiantConnecte]);
 
+    useEffect(() => {
+    setDocumentsCoches((prev) => prev.filter((id) => !estDocumentDejaDemande(id)));
+  }, [mesDemandes]);
+
   const toggleDocumentCoche = (docId) => {
     setDocumentsCoches((prev) =>
       prev.includes(docId) ? prev.filter((item) => item !== docId) : [...prev, docId]
@@ -134,7 +142,7 @@ export default function PortailPublic() {
 
   const toggleToutCocherDocuments = (checked) => {
     if (checked) {
-      setDocumentsCoches(TYPES_DOCUMENTS_DISPONIBLES.map((d) => d.id));
+      setDocumentsCoches(documentsDisponiblesACocher.map((d) => d.id));
     } else {
       setDocumentsCoches([]);
     }
@@ -274,7 +282,7 @@ export default function PortailPublic() {
         type: 'success',
         text: `🎉 ${documentsCoches.length} demande(s) enregistrée(s) avec succès ! Vous recevrez un e-mail sur ${etudiantConnecte.email} dès que vos documents seront prêts.`,
       });
-            setDocumentsCoches(['ATTESTATION']);
+      setDocumentsCoches(['ATTESTATION']);
       chargerDemandesEtudiant(etudiantConnecte.im_apprenant);
     } catch (err) {
       setMessage({
@@ -285,6 +293,33 @@ export default function PortailPublic() {
       setLoading(false);
     }
   };
+
+  const sansAccent = (txt) =>
+    String(txt || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toUpperCase()
+      .trim();
+
+  const estDocumentDejaDemande = (docId) => {
+    const cible = sansAccent(docId);
+    return (mesDemandes || []).some((dem) => {
+      const statutDem = sansAccent(dem.statut);
+      if (statutDem.includes('REJET')) return false; 
+      const docDem = sansAccent(dem.type_document || dem.document);
+      return (
+        docDem === cible ||
+        (cible.includes('ATTESTATION') && docDem.includes('ATTESTATION')) ||
+        (cible.includes('RELEVE') && (docDem.includes('RELEVE') || docDem.includes('NOTE'))) ||
+        (cible.includes('DIPLOME') && docDem.includes('DIPLOME'))
+      );
+    });
+  };
+
+  const documentsDisponiblesACocher = TYPES_DOCUMENTS_DISPONIBLES.filter(
+    (d) => !estDocumentDejaDemande(d.id)
+  );
+
 
   return (
     <div style={{ minHeight: '100vh', backgroundColor: 'var(--bg-app, #f3f6f4)', color: 'var(--text-primary, #1e293b)', fontFamily: "'Inter', 'Segoe UI', sans-serif", paddingBottom: '50px' }}>
@@ -490,6 +525,25 @@ export default function PortailPublic() {
                   />
                 </div>
 
+                <div style={{ textAlign: 'right', marginTop: '-8px' }}>
+                  <button
+                    type="button"
+                    onClick={() => setModalResetVisible(true)}
+                    style={{
+                      background: 'none',
+                      border: 'none',
+                      color: '#118a62',
+                      fontSize: '0.82rem',
+                      fontWeight: '700',
+                      cursor: 'pointer',
+                      textDecoration: 'underline',
+                    }}
+                  >
+                    Mot de passe oublié ?
+                  </button>
+                </div>
+
+
                 <button
                   type="submit"
                   disabled={loading}
@@ -667,18 +721,36 @@ export default function PortailPublic() {
                     style={{ width: '100%', height: '42px', padding: '0 12px', borderRadius: '6px', border: '1px solid var(--border-color, #dadce0)', backgroundColor: 'var(--bg-input, #fff)', color: 'var(--text-primary, #202124)', boxSizing: 'border-box' }}
                   />
                 </div>
-
+                
                 <div style={{ gridColumn: '1 / span 2' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px', flexWrap: 'wrap', gap: '8px' }}>
-                    <label style={{ fontWeight: '700', fontSize: '0.88rem' }}>
+                    <label style={{ fontWeight: '700', fontSize: '0.9rem' }}>
                       Types de documents demandés ({documentsCoches.length} sélectionné(s)) :
                     </label>
-                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '0.82rem', fontWeight: '700', color: '#118a62', cursor: 'pointer', backgroundColor: '#e6f6ec', padding: '5px 12px', borderRadius: '6px' }}>
+
+                    <label
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '8px',
+                        cursor: documentsDisponiblesACocher.length === 0 ? 'not-allowed' : 'pointer',
+                        fontSize: '0.85rem',
+                        fontWeight: '700',
+                        color: documentsDisponiblesACocher.length === 0 ? '#94a3b8' : '#118a62',
+                        backgroundColor: documentsDisponiblesACocher.length === 0 ? '#f1f5f9' : '#e6f6ec',
+                        padding: '5px 12px',
+                        borderRadius: '6px',
+                      }}
+                    >
                       <input
                         type="checkbox"
-                        checked={documentsCoches.length === TYPES_DOCUMENTS_DISPONIBLES.length}
+                        disabled={documentsDisponiblesACocher.length === 0}
+                        checked={
+                          documentsDisponiblesACocher.length > 0 &&
+                          documentsCoches.length === documentsDisponiblesACocher.length
+                        }
                         onChange={(e) => toggleToutCocherDocuments(e.target.checked)}
-                        style={{ width: '16px', height: '16px', accentColor: '#118a62', cursor: 'pointer' }}
+                        style={{ width: '16px', height: '16px', accentColor: '#118a62', cursor: documentsDisponiblesACocher.length === 0 ? 'not-allowed' : 'pointer' }}
                       />
                       <span>Tout cocher</span>
                     </label>
@@ -686,37 +758,85 @@ export default function PortailPublic() {
 
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
                     {TYPES_DOCUMENTS_DISPONIBLES.map((doc) => {
-                      const estCoche = documentsCoches.includes(doc.id);
+                      const dejaDemande = estDocumentDejaDemande(doc.id);
+                      const estCoche = !dejaDemande && documentsCoches.includes(doc.id);
+
                       return (
                         <label
                           key={doc.id}
                           style={{
                             display: 'flex',
                             alignItems: 'center',
+                            justifyContent: 'space-between',
                             gap: '12px',
-                            padding: '12px 16px',
+                            padding: '12px 14px',
                             borderRadius: '8px',
-                            border: estCoche ? '2px solid #118a62' : '1px solid var(--border-color, #e2e8f0)',
-                            backgroundColor: estCoche ? 'rgba(17, 138, 98, 0.08)' : 'var(--bg-input, #f8faf9)',
-                            cursor: 'pointer',
+                            border: dejaDemande
+                              ? '1px solid #fecaca'
+                              : estCoche
+                              ? '1.5px solid #118a62'
+                              : '1px solid var(--border-color, #dadce0)',
+                            backgroundColor: dejaDemande
+                              ? 'rgba(254, 226, 226, 0.35)'
+                              : estCoche
+                              ? 'rgba(17, 138, 98, 0.08)'
+                              : 'var(--bg-input, #f8faf9)',
+                            cursor: dejaDemande ? 'not-allowed' : 'pointer',
+                            opacity: dejaDemande ? 0.85 : 1,
                             transition: 'all 0.15s ease',
                           }}
                         >
-                          <input
-                            type="checkbox"
-                            checked={estCoche}
-                            onChange={() => toggleDocumentCoche(doc.id)}
-                            style={{ width: '18px', height: '18px', accentColor: '#118a62', cursor: 'pointer' }}
-                          />
-                          <div>
-                            <div style={{ fontWeight: '700', fontSize: '0.9rem' }}>{doc.label}</div>
-                            <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary, #64748b)' }}>{doc.desc}</div>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                            {dejaDemande ? (
+                              <span
+                                title="Document déjà demandé"
+                                style={{
+                                  width: '20px',
+                                  height: '20px',
+                                  borderRadius: '4px',
+                                  backgroundColor: '#fee2e2',
+                                  border: '1.5px solid #dc2626',
+                                  color: '#dc2626',
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'center',
+                                  fontSize: '0.8rem',
+                                  fontWeight: '900',
+                                  flexShrink: 0,
+                                }}
+                              >
+                                ✕
+                              </span>
+                            ) : (
+                              <input
+                                type="checkbox"
+                                checked={estCoche}
+                                onChange={() => toggleDocumentCoche(doc.id)}
+                                style={{ width: '18px', height: '18px', accentColor: '#118a62', cursor: 'pointer', flexShrink: 0 }}
+                              />
+                            )}
+
+                            <div>
+                              <div style={{ fontWeight: '700', fontSize: '0.9rem', color: dejaDemande ? '#991b1b' : 'var(--text-primary, #1e293b)' }}>
+                                {doc.label}
+                              </div>
+                              <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary, #64748b)' }}>
+                                {doc.desc}
+                              </div>
+                            </div>
                           </div>
+
+                          {dejaDemande && (
+                            <span style={{ fontSize: '0.72rem', fontWeight: '700', color: '#dc2626', backgroundColor: '#fee2e2', padding: '3px 8px', borderRadius: '6px', flexShrink: 0 }}>
+                              Déjà demandé
+                            </span>
+                          )}
                         </label>
                       );
                     })}
                   </div>
                 </div>
+
 
                 <div style={{ gridColumn: '1 / span 2', marginTop: '12px' }}>
                   <button
@@ -794,6 +914,15 @@ export default function PortailPublic() {
           </div>
         )}
       </div>
+
+      <ModalMotDePasseOublie
+        visible={modalResetVisible}
+        onClose={() => setModalResetVisible(false)}
+        typeCompte="apprenant"
+        onSucces={(msg) => setMessage({ type: 'success', text: msg })}
+      />
+   
+
     </div>
   );
 }

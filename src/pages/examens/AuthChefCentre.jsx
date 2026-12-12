@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import API from '../../services/api';
 import './AuthChefCentre.css';
+import ModalMotDePasseOublie from '../../components/ModalMotDePasseOublie';
+
 
 const AuthChefCentre = () => {
   const [isLoginMode, setIsLoginMode] = useState(true); 
@@ -13,6 +15,9 @@ const AuthChefCentre = () => {
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const [loading, setLoading] = useState(false);
+
+  const [modalResetChefVisible, setModalResetChefVisible] = useState(false);
+
 
   const handleLoginChef = async (e) => {
     e.preventDefault();
@@ -106,6 +111,25 @@ const AuthChefCentre = () => {
               <label>Mot de passe terrain *</label>
               <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="••••••••" required disabled={loading} />
             </div>
+
+            <div style={{ textAlign: 'right', marginTop: '6px', marginBottom: '12px' }}>
+              <button
+                type="button"
+                onClick={() => setModalResetChefVisible(true)}
+                style={{
+                  background: 'none',
+                  border: 'none',
+                  color: '#118a62',
+                  fontSize: '0.82rem',
+                  fontWeight: '700',
+                  cursor: 'pointer',
+                  textDecoration: 'underline',
+                }}
+              >
+                Mot de passe oublié ?
+              </button>
+            </div>
+
             <button type="submit" className="btn-register-chef" disabled={loading} style={{ backgroundColor: '#1a73e8' }}>
               {loading ? 'Vérification...' : '🔐 Connexion Espace Terrain'}
             </button>
@@ -142,6 +166,14 @@ const AuthChefCentre = () => {
           )}
         </div>
       </div>
+
+      <ModalMotDePasseOublie
+        visible={modalResetChefVisible}
+        onClose={() => setModalResetChefVisible(false)}
+        typeCompte="chef"
+        onSucces={(msg) => alert(msg)}
+      />
+
     </div>
   );
 };
