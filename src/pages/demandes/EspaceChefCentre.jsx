@@ -115,9 +115,50 @@ const EspaceChefCentre = () => {
   const resMatieres = await API.get('/matieres/liste');
    setListeMatieres(resMatieres.data || []);
 
+  const fetchSecurise = async (urls) => {
+    for (const url of urls) {
+      try {
+        const res = await API.get(url);
+        const liste = extraireListe(res);
+        if (liste.length > 0) return liste;
+      } catch (e) {
+      }
+    }
+    return [];
+  };
+
+  try {
+    const [etabs, secteurs, filieres, metiers, examens, matieres] = await Promise.all([
+      fetchSecurise(['/etablissements/liste', '/etablissements']),
+      fetchSecurise(['/secteurs/liste', '/secteurs']),
+      fetchSecurise(['/filieres/liste', '/filieres']),
+      fetchSecurise(['/metiers/liste', '/metiers']),
+      fetchSecurise(['/examens/liste', '/examens']),
+      fetchSecurise(['/examens/matieres', '/matieres/liste', '/matieres']),
+    ]);
+
+    setListeEtablissements(etabs);
+    setListeSecteurs(secteurs);
+    setListeFilieres(filieres);
+    setListeMetiers(metiers);
+    setListeExamens(examens);
+    setListeMatieres(matieres);
+  } catch (err) {
+    console.error("❌ Erreur lors du chargement des nomenclatures :", err);
+  }
+};
+
+
+  useEffect(() => {
+    if (isAuthorized) {
+      chargerNomenclatures();
+    }
+  }, [isAuthorized]);
+
   const examenSelectionneObj = listeExamens.find(
     (ex) => String(ex.id_examen ?? ex.id) === String(nouveauCandidat.examen_id)
   );
+
   const matieresCompatibles = nouveauCandidat.examen_id
     ? listeMatieres.filter(
         (m) =>
@@ -147,48 +188,6 @@ const EspaceChefCentre = () => {
     else if (moy >= 10) mention = 'PASSABLE';
     return { moyenne: moy, mention };
   };
-
-    
-
-      const fetchSecurise = async (urls) => {
-        for (const url of urls) {
-          try {
-            const res = await API.get(url);
-            const liste = extraireListe(res);
-            if (liste.length > 0) return liste;
-          } catch (e) {
-          }
-        }
-        return [];
-      };
-
-      try {
-        const [etabs, secteurs, filieres, metiers, examens, matieres] = await Promise.all([
-          fetchSecurise(['/etablissements/liste', '/etablissements']),
-          fetchSecurise(['/secteurs/liste', '/secteurs']),
-          fetchSecurise(['/filieres/liste', '/filieres']),
-          fetchSecurise(['/metiers/liste', '/metiers']),
-          fetchSecurise(['/examens/liste', '/examens']),
-          fetchSecurise(['/matieres/liste', '/matieres']),
-        ]);
-
-        setListeEtablissements(etabs);
-        setListeSecteurs(secteurs);
-        setListeFilieres(filieres);
-        setListeMetiers(metiers);
-        setListeExamens(examens);
-        setListeMatieres(matieres);
-      } catch (err) {
-        console.error("❌ Erreur lors du chargement des nomenclatures :", err);
-      }
-    };
-
-
-  useEffect(() => {
-    if (isAuthorized) {
-      chargerNomenclatures();
-    }
-  }, [isAuthorized]);
 
   const etabActuel = listeEtablissements.find(
     (e) => Number(e.id_etablissement ?? e.id ?? e.id_centre) === Number(idEtabConnecte)
@@ -232,23 +231,29 @@ const EspaceChefCentre = () => {
       return;
     }
 
+    const sectObj = listeSecteurs.find((s) => String(s.id_secteur ?? s.id) === String(nouveauCandidat.secteur_id));
+    const filObj = listeFilieres.find((f) => String(f.id_filiere ?? f.id) === String(nouveauCandidat.filiere_id));
+    const metObj = listeMetiers.find((m) => String(m.id_metier ?? m.id) === String(nouveauCandidat.metier_id));
+    const { moyenne, mention } = calculerMoyenneEtMention();
+
     const candidatPret = {
       im_apprenant: imPropre,
       nom_apprenant: nouveauCandidat.nom_apprenant.trim().toUpperCase(),
       prenom_apprenant: nouveauCandidat.prenom_apprenant.trim(),
-      date_naiss: nouveauCandidat.date_naiss || '2000-01-01',
+      date_naiss: nouveauCandidat.date_naiss || '2004-01-01',
       lieu_naiss: nouveauCandidat.lieu_naiss.trim().toUpperCase() || 'AMBOSITRA',
-      examen_id: String(nouveauCandidat.examen_id || listeExamens[0]?.id_examen || '1'),
-      etablissement_id: parseInt(idEtabConnecte, 10) || 1,
-      secteur_id: parseInt(nouveauCandidat.secteur_id, 10) || 1,
-      filiere_id: parseInt(nouveauCandidat.filiere_id, 10) || 1,
-      metier_id: parseInt(nouveauCandidat.metier_id, 10) || 1,
+      examen_nom: examenSelectionneObj?.nom_exam || examenSelectionneObj?.nom_examen || 'CAP',
+      secteur_nom: sectObj?.nom_secteur || sectObj?.nom || 'Général',
+      filiere_nom: filObj?.nom_filiere || filObj?.nom || 'Générale',
+      metier_nom: metObj?.nom_metier || metObj?.nom || 'Général',
       session: parseInt(nouveauCandidat.session, 10) || new Date().getFullYear(),
-      mention: '',
-      progression: 'EN_ATTENTE_VALIDATION',
+      notes: { ...notesSaisies },
+      moyenne,
+      mention,
     };
 
     setListeApprenants((prev) => [...prev, candidatPret]);
+    setNotesSaisies({});
     setNouveauCandidat((prev) => ({
       ...prev,
       im_apprenant: '',
