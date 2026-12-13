@@ -163,12 +163,13 @@ const EspaceChefCentre = () => {
       };
 
       try {
-        const [etabs, secteurs, filieres, metiers, examens] = await Promise.all([
+        const [etabs, secteurs, filieres, metiers, examens, matieres] = await Promise.all([
           fetchSecurise(['/etablissements/liste', '/etablissements']),
           fetchSecurise(['/secteurs/liste', '/secteurs']),
           fetchSecurise(['/filieres/liste', '/filieres']),
           fetchSecurise(['/metiers/liste', '/metiers']),
           fetchSecurise(['/examens/liste', '/examens']),
+          fetchSecurise(['/matieres/liste', '/matieres']),
         ]);
 
         setListeEtablissements(etabs);
@@ -176,6 +177,7 @@ const EspaceChefCentre = () => {
         setListeFilieres(filieres);
         setListeMetiers(metiers);
         setListeExamens(examens);
+        setListeMatieres(matieres);
       } catch (err) {
         console.error("❌ Erreur lors du chargement des nomenclatures :", err);
       }
