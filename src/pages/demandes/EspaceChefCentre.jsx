@@ -129,12 +129,12 @@ const EspaceChefCentre = () => {
 
   try {
     const [etabs, secteurs, filieres, metiers, examens, matieres] = await Promise.all([
-      fetchSecurise(['/etablissements/liste', '/etablissements']),
-      fetchSecurise(['/secteurs/liste', '/secteurs']),
-      fetchSecurise(['/filieres/liste', '/filieres']),
-      fetchSecurise(['/metiers/liste', '/metiers']),
-      fetchSecurise(['/examens/liste', '/examens']),
-      fetchSecurise(['/examens/matieres', '/matieres/liste', '/matieres']),
+      fetchSecurise(['/etablissements/liste']),
+      fetchSecurise(['/secteurs/liste']),
+      fetchSecurise(['/filieres/liste']),
+      fetchSecurise(['/metiers/liste']),
+      fetchSecurise(['/examens/liste']),
+      fetchSecurise(['/matieres/liste']),
     ]);
 
     setListeEtablissements(etabs);
