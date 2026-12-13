@@ -929,7 +929,7 @@ export default function PortailPublic() {
                       cursor: loading || documentsCoches.length === 0 ? 'not-allowed' : 'pointer',
                     }}
                   >
-                    {loading ? '⏳ Transmission en cours...' : `🚀 Envoyer ${documentsCoches.length} Demande(s) en Ligne`}
+                    {loading ? '⏳ Transmission en cours...' : ` Envoyer ${documentsCoches.length} Demande(s) en Ligne`}
                   </button>
                 </div>
               </form>
