@@ -362,7 +362,7 @@ export default function PortailPublic() {
         transition: 'max-width 0.3s ease', 
       }}>
       
-      <nav style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '14px 32px', backgroundColor: 'var(--bg-header, #ffffff)', borderBottom: '1px solid var(--border-color, #e2e8f0)', position: 'sticky', top: 0, zIndex: 50 }}>
+      <nav style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: modeMobile ? '12px 16px' : '14px 32px', backgroundColor: 'var(--bg-header, #ffffff)', borderBottom: '1px solid var(--border-color, #e2e8f0)', position: 'sticky', top: 0, zIndex: 50 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
           <img src={logoDretfp} alt="Logo DRETFP" style={{ width: '40px', height: '40px', borderRadius: '50%', objectFit: 'cover', border: '2px solid #118a62' }} />
           <div>
@@ -762,8 +762,8 @@ export default function PortailPublic() {
                 📄 Sélectionnez les Titres à Demander
               </h3>
 
-              <form onSubmit={handleSoumettreFormulaire} style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '18px' }}>
-                <div style={{ gridColumn: '1 / span 2' }}>
+              <form onSubmit={handleSoumettreFormulaire} style={{ display: 'grid', gridTemplateColumns: modeMobile ? '1fr' : '1fr 1fr', gap: modeMobile ? '14px' : '18px' }}>
+                <div style={{ gridColumn: modeMobile ? 'auto' : '1 / span 2' }}>
                   <label style={{ display: 'block', marginBottom: '6px', fontWeight: '600', fontSize: '0.86rem' }}>
                     Établissement d’Origine :
                   </label>
@@ -782,7 +782,7 @@ export default function PortailPublic() {
                   </select>
                 </div>
 
-                <div style={{ gridColumn: '1 / span 2' }}>
+                <div style={{ gridColumn: modeMobile ? 'auto' : '1 / span 2' }}>
                   <label style={{ display: 'block', marginBottom: '6px', fontWeight: '600', fontSize: '0.86rem' }}>
                     Session d’Examen :
                   </label>
@@ -797,7 +797,7 @@ export default function PortailPublic() {
                   />
                 </div>
 
-                <div style={{ gridColumn: '1 / span 2' }}>
+                <div style={{ gridColumn: modeMobile ? 'auto' : '1 / span 2' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px', flexWrap: 'wrap', gap: '8px' }}>
                     <label style={{ fontWeight: '700', fontSize: '0.9rem' }}>
                       Types de documents demandés ({documentsCoches.length} sélectionné(s)) :
@@ -913,7 +913,7 @@ export default function PortailPublic() {
                 </div>
 
 
-                <div style={{ gridColumn: '1 / span 2', marginTop: '12px' }}>
+                <div style={{ gridColumn: modeMobile ? 'auto' : '1 / span 2', marginTop: '12px' }}>
                   <button
                     type="submit"
                     disabled={loading || documentsCoches.length === 0}

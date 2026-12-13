@@ -20,6 +20,9 @@ const EspaceChefCentre = () => {
   const [listeMetiers, setListeMetiers] = useState([]);
   const [listeExamens, setListeExamens] = useState([]);
 
+  const [listeMatieres, setListeMatieres] = useState([]);
+  const [notesSaisies, setNotesSaisies] = useState({});
+
   const idEtablissementChef = localStorage.getItem('centre_affectation');
   const userRole = localStorage.getItem('user_role');
   const token = localStorage.getItem('dretfp_token');
@@ -101,14 +104,51 @@ const EspaceChefCentre = () => {
       return () => window.removeEventListener('resize', handleResize);
     }, []);
 
-
-    const chargerNomenclatures = async () => {
+  const chargerNomenclatures = async () => {
       const extraireListe = (res) => {
         if (Array.isArray(res?.data)) return res.data;
         if (Array.isArray(res?.data?.items)) return res.data.items;
         if (Array.isArray(res?.data?.data)) return res.data.data;
         return [];
       };
+
+  const resMatieres = await API.get('/matieres/liste');
+   setListeMatieres(resMatieres.data || []);
+
+  const examenSelectionneObj = listeExamens.find(
+    (ex) => String(ex.id_examen ?? ex.id) === String(nouveauCandidat.examen_id)
+  );
+  const matieresCompatibles = nouveauCandidat.examen_id
+    ? listeMatieres.filter(
+        (m) =>
+          String(m.examen_id ?? m.id_examen) === String(nouveauCandidat.examen_id) ||
+          (examenSelectionneObj &&
+            String(m.nom_exam || m.examen || '').toLowerCase() ===
+              String(examenSelectionneObj.nom_exam || examenSelectionneObj.nom_examen || '').toLowerCase())
+      )
+    : [];
+
+  const infosCandidatCompletes =
+    nouveauCandidat.im_apprenant.trim() !== '' &&
+    nouveauCandidat.nom_apprenant.trim() !== '' &&
+    nouveauCandidat.prenom_apprenant.trim() !== '' &&
+    nouveauCandidat.examen_id !== '';
+
+  const calculerMoyenneEtMention = () => {
+    const valeurs = Object.values(notesSaisies)
+      .map((v) => parseFloat(v))
+      .filter((n) => !isNaN(n));
+    if (valeurs.length === 0) return { moyenne: 0, mention: 'EN ATTENTE' };
+    const moy = Number((valeurs.reduce((a, b) => a + b, 0) / valeurs.length).toFixed(2));
+    let mention = 'AJOURNÉ';
+    if (moy >= 16) mention = 'TRÈS BIEN';
+    else if (moy >= 14) mention = 'BIEN';
+    else if (moy >= 12) mention = 'ASSEZ BIEN';
+    else if (moy >= 10) mention = 'PASSABLE';
+    return { moyenne: moy, mention };
+  };
+
+    
 
       const fetchSecurise = async (urls) => {
         for (const url of urls) {
@@ -220,23 +260,26 @@ const EspaceChefCentre = () => {
     setListeApprenants((prev) => prev.filter((c) => c.im_apprenant !== im));
   };
 
-  const handleTransmettreADistance = async () => {
-    if (listeApprenants.length === 0) {
-      alert("⚠️ Votre liste est vide. Veuillez ajouter au moins un candidat avant d'envoyer.");
-      return;
-    }
+    const handleTransmettreADistance = async () => {
+    if (listeApprenants.length === 0) return;
     setLoading(true);
     try {
-      await API.post('/apprenants/import-bulk', { apprenants: listeApprenants });
-      alert(`✅ Succès ! ${listeApprenants.length} fiche(s) candidat(s) transmise(s) à la DRETFP Amoron'i Mania.`);
+      const res = await API.post('/chefs-centre/transmettre-dossiers-saisie', {
+        id_etablissement: parseInt(idEtabConnecte, 10) || 1,
+        chef_username: usernameChefConnecte,
+        candidats: listeApprenants,
+      });
+      alert(res.data?.message || "✅ Dossiers Liste Apprenants et Notes envoyés à l'Administration !");
       setListeApprenants([]);
-      setModeSaisie('');
+      setNotesSaisies({});
+      chargerMesDocuments();
     } catch (err) {
-      alert(err.response?.data?.detail || "❌ Échec de transmission. Vérifiez la connexion avec la DRETFP.");
+      alert(err.response?.data?.detail || "❌ Échec de la génération et transmission des dossiers.");
     } finally {
       setLoading(false);
     }
   };
+
 
   const handleEnvoyerDocumentOfficiel = async (e) => {
     e.preventDefault();
@@ -703,8 +746,8 @@ const EspaceChefCentre = () => {
               onSubmit={handleAjouterCandidatListe}
               style={{
                 display: 'grid',
-                gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
-                gap: '14px',
+                gridTemplateColumns: modeMobile ? '1fr' : 'repeat(auto-fit, minmax(220px, 1fr))',
+                gap: modeMobile ? '12px' : '16px',
               }}
             >
               <div>
@@ -848,7 +891,48 @@ const EspaceChefCentre = () => {
                 </select>
               </div>
 
+
+
               <div style={{ gridColumn: '1 / -1', display: 'flex', justifyContent: 'flex-end', marginTop: '6px' }}>
+                  {infosCandidatCompletes && (
+                    <div style={{ gridColumn: '1 / -1', backgroundColor: 'var(--bg-input, #f8faf9)', border: '1.5px solid #118a62', borderRadius: '8px', padding: '16px', marginTop: '6px' }}>
+                      <div style={{ fontWeight: '700', fontSize: '0.9rem', color: '#118a62', marginBottom: '12px' }}>
+                        📝 Saisie des Notes — Examen : {examenSelectionneObj?.nom_exam || examenSelectionneObj?.nom_examen}
+                      </div>
+
+                      {matieresCompatibles.length === 0 ? (
+                        <p style={{ fontSize: '0.82rem', color: 'var(--text-secondary, #64748b)', margin: 0 }}>
+                          Aucune matière enregistrée en base pour cet examen.
+                        </p>
+                      ) : (
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '12px' }}>
+                          {matieresCompatibles.map((mat) => {
+                            const nomMat = mat.nom_matiere || mat.libelle_matiere || mat.nom;
+                            return (
+                              <div key={mat.id_matiere ?? mat.id ?? nomMat}>
+                                <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: '600', marginBottom: '4px' }}>
+                                  {nomMat} (/20) *
+                                </label>
+                                <input
+                                  type="number"
+                                  step="0.25"
+                                  min="0"
+                                  max="20"
+                                  required
+                                  placeholder="0.00"
+                                  value={notesSaisies[nomMat] ?? ''}
+                                  onChange={(e) => setNotesSaisies({ ...notesSaisies, [nomMat]: e.target.value })}
+                                  style={{ width: '100%', padding: '8px', borderRadius: '6px', border: '1px solid var(--border-color, #cbd5e1)', boxSizing: 'border-box' }}
+                                />
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                
                 <button
                   type="submit"
                   style={{
@@ -895,7 +979,7 @@ const EspaceChefCentre = () => {
                       cursor: 'pointer',
                     }}
                   >
-                    {loading ? '⏳ Envoi en cours...' : `🚀 Transmettre les ${listeApprenants.length} candidat(s) à la DRETFP`}
+                    {loading ? '⏳ Envoi en cours...' : ` Transmettre les ${listeApprenants.length} candidat(s) à la DRETFP`}
                   </button>
                 </div>
 
