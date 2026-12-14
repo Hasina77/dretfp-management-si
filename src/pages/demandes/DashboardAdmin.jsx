@@ -4445,7 +4445,7 @@ const marquerAccesEnvoye = (chefObj, canal) => {
                                   const stAttestation = getInfoStatut(['ATTESTATION']);
                                   const stReleve = getInfoStatut(['RELEVE', 'NOTE']);
                                   const stDiplome = getInfoStatut(['DIPLOME']);
-                                  const nbDemandesActives = demandesCandidat.length;
+                                  const nbDemandesActives = [stAttestation, stReleve, stDiplome].filter((s) => s.label !== 'Aucune').length;
                                   const estDeplie = openStatutApprenantId === idLigne;
 
                                   return (
