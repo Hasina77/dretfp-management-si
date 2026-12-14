@@ -100,39 +100,36 @@ export default function PortailPublic() {
     chargerEtablissements();
   }, []);
 
-  useEffect(() => {
-    const imClean = regIm.trim().toUpperCase();
-    if (imClean.length < 12) {
-      setVerifStatut({ loading: false, verifie: false, existe: false, estMajeur: false, age: 0, nomOfficiel: '' });
-      return;
-    }
-
-    const timer = setTimeout(async () => {
-      setVerifStatut((prev) => ({ ...prev, loading: true }));
-      try {
-        const res = await API.get(`/auth/verifier-apprenant/${encodeURIComponent(imClean)}`);
-        if (res.data?.existe) {
-          setVerifStatut({
-            loading: false,
-            verifie: true,
-            existe: true,
-            estMajeur: Boolean(res.data.est_majeur),
-            age: res.data.age || 0,
-            nomOfficiel: `${res.data.nom_apprenant || ''} ${res.data.prenom_apprenant || ''}`.trim(),
-          });
-          if (!regNom && res.data.nom_apprenant) {
-            setRegNom(res.data.nom_apprenant);
-          }
-        } else {
-          setVerifStatut({ loading: false, verifie: true, existe: false, estMajeur: false, age: 0, nomOfficiel: '' });
-        }
-      } catch {
-        setVerifStatut({ loading: false, verifie: false, existe: false, estMajeur: false, age: 0, nomOfficiel: '' });
+    useEffect(() => {
+      const imClean = regIm.trim().toUpperCase();
+      if (imClean.length < 12) {
+        setVerifStatut({ loading: false, verifie: false, existe: false, estMajeur: false, age: 0 });
+        return;
       }
-    }, 450);
 
-    return () => clearTimeout(timer);
-  }, [regIm]);
+      const timer = setTimeout(async () => {
+        setVerifStatut((prev) => ({ ...prev, loading: true }));
+        try {
+          const res = await API.get(`/auth/verifier-apprenant/${encodeURIComponent(imClean)}`);
+          if (res.data?.existe) {
+            setVerifStatut({
+              loading: false,
+              verifie: true,
+              existe: true,
+              estMajeur: Boolean(res.data.est_majeur),
+              age: res.data.age || 0,
+            });
+          } else {
+            setVerifStatut({ loading: false, verifie: true, existe: false, estMajeur: false, age: 0 });
+          }
+        } catch {
+          setVerifStatut({ loading: false, verifie: false, existe: false, estMajeur: false, age: 0 });
+        }
+      }, 450);
+
+      return () => clearTimeout(timer);
+    }, [regIm]);
+
 
   const chargerDemandesEtudiant = async (im) => {
     if (!im) return;
@@ -701,9 +698,10 @@ export default function PortailPublic() {
                   )}
                   {verifStatut.verifie && verifStatut.existe && (
                     <div style={{ fontSize: '0.78rem', color: '#118a62', fontWeight: '700', marginTop: '4px' }}>
-                      ✅ Candidat reconnu : ({verifStatut.age} ans)
+                      ✅ Matricule reconnu dans le registre officiel ({verifStatut.age} ans). Veuillez saisir votre nom exact ci-dessous pour confirmer votre identité.
                     </div>
                   )}
+
                 </div>
 
                 <div>
