@@ -101,6 +101,18 @@ const DashboardAdmin = () => {
     }
   };
 
+    useEffect(() => {
+    const adapterSidebarEcran = () => {
+      if (window.innerWidth < 1024) {
+        setIsSidebarOpen(false);
+      }
+    };
+    adapterSidebarEcran();
+    window.addEventListener('resize', adapterSidebarEcran);
+    return () => window.removeEventListener('resize', adapterSidebarEcran);
+  }, []);
+
+
   useEffect(() => {
     verifierNotificationsChefs(); 
     
@@ -111,6 +123,15 @@ const DashboardAdmin = () => {
     return () => clearInterval(intervalle); 
   }, []);
 
+  useEffect(() => {
+    const intervalleSynchro = setInterval(() => {
+      if (document.visibilityState === 'visible' && typeof chargerDemandes === 'function') {
+        chargerDemandes();
+      }
+    }, 4000); 
+
+    return () => clearInterval(intervalleSynchro);
+  }, []);
 
   const [theme, setTheme] = useState(() => localStorage.getItem('dretfp_theme') || 'light');
 
@@ -122,6 +143,171 @@ const DashboardAdmin = () => {
   const toggleTheme = () => {
     setTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
   };
+
+  const [idsDocsChefsVus, setIdsDocsChefsVus] = useState(() => {
+    try {
+      const saved = localStorage.getItem('dretfp_docs_chefs_vus');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [tousDocsChefsIds, setTousDocsChefsIds] = useState([]);
+
+
+  const [modalTousDocsVisible, setModalTousDocsVisible] = useState(false);
+  const [tousDocsArchives, setTousDocsArchives] = useState([]);
+  const [loadingDocsArchives, setLoadingDocsArchives] = useState(false);
+
+  const [filtreDocEtab, setFiltreDocEtab] = useState('Tous');
+  const [filtreDocSession, setFiltreDocSession] = useState('Tous');
+  const [filtreDocType, setFiltreDocType] = useState('Tous');
+
+  const ouvrirArchiveTousDocuments = async () => {
+    setActiveMenu('tous_les_documents');
+    setLoadingDocsArchives(true);
+    try {
+      const res = await API.get('/chefs-centre/tous-documents-archives');
+      setTousDocsArchives(Array.isArray(res.data) ? res.data : []);
+    } catch (err) {
+      console.warn("Repli sur /documents/notifications-attente :", err);
+      try {
+        const resSecours = await API.get('/documents/notifications-attente');
+        const brut = Array.isArray(resSecours.data)
+          ? resSecours.data
+          : (resSecours.data?.documents || resSecours.data?.items || []);
+
+        const formates = brut.map((d, idx) => {
+          const nomF = String(d.nom_fichier || '');
+          const up = nomF.toUpperCase();
+          const etabObj = (listeEtablissements || []).find(
+            (e) => Number(e.id_etablissement ?? e.id) === Number(d.id_etablissement)
+          );
+          const matchAn = nomF.match(/(20\d{2})/);
+
+          return {
+            id_document: d.id_document ?? idx,
+            id_etablissement: d.id_etablissement,
+            nom_etablissement: d.nom_etablissement || etabObj?.nom_etablissement || `Centre N° ${d.id_etablissement}`,
+            chef_username: d.chef_username || 'Chef archivé',
+            nom_fichier: nomF,
+            categorie: up.includes('NOTE')
+              ? 'Fiche de Notes'
+              : (up.includes('APPRENANT') || up.includes('LISTE') ? 'Liste des Apprenants' : `Fichier (${d.type_fichier || 'DOC'})`),
+            session: matchAn ? matchAn[1] : String(new Date().getFullYear()),
+            chemin_stockage: d.chemin_stockage,
+            date_envoi: String(d.date_envoi || '').slice(0, 16),
+          };
+        });
+        setTousDocsArchives(formates);
+      } catch (err2) {
+        console.error("Erreur chargement archives :", err2);
+        setTousDocsArchives([]);
+      }
+    } finally {
+      setLoadingDocsArchives(false);
+    }
+  };
+
+
+  const handleSupprimerDocumentArchive = async (doc) => {
+    const idDoc = doc.id_document ?? doc.id;
+    if (!idDoc) return;
+
+    const confirme = typeof window.confirmModal === 'function'
+      ? await window.confirmModal(`🗑️ Voulez-vous vraiment supprimer définitivement le fichier "${doc.nom_fichier}" ?`)
+      : window.confirm(`Voulez-vous vraiment supprimer définitivement le fichier "${doc.nom_fichier}" ?`);
+
+    if (!confirme) return;
+
+    try {
+      await API.delete(`/chefs-centre/supprimer-document/${idDoc}`);
+      setTousDocsArchives((prev) => prev.filter((item) => (item.id_document ?? item.id) !== idDoc));
+    } catch (err) {
+      console.error("Erreur suppression document archive :", err);
+      alert(err.response?.data?.detail || "❌ Impossible de supprimer ce document.");
+    }
+  };
+
+  const handleTelechargerDocumentDirect = async (doc) => {
+    const idDoc = doc?.id_document ?? doc?.id;
+    if (!idDoc) {
+      alert("⚠️ Identifiant du document introuvable.");
+      return;
+    }
+
+    try {
+      const response = await API.get(`/chefs-centre/telecharger-document/${idDoc}`, {
+        responseType: 'blob',
+      });
+
+      const blobUrl = window.URL.createObjectURL(new Blob([response.data]));
+      const link = document.createElement('a');
+      link.href = blobUrl;
+      link.setAttribute('download', doc.nom_fichier || 'document_centre');
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(blobUrl);
+    } catch (err) {
+      console.error("Erreur téléchargement direct :", err);
+      if (err.response?.data instanceof Blob) {
+        try {
+          const texteErr = await err.response.data.text();
+          const jsonErr = JSON.parse(texteErr);
+          alert(`❌ ${jsonErr.detail || "Fichier introuvable sur le serveur."}`);
+          return;
+        } catch {}
+      }
+      alert("❌ Impossible de télécharger ce fichier sur votre PC.");
+    }
+  };
+
+
+
+
+  
+  const [totalDocsChefsActuel, setTotalDocsChefsActuel] = useState(0);
+  const [dernierTotalDocsVus, setDernierTotalDocsVus] = useState(() => {
+    const saved = localStorage.getItem('dretfp_dernier_total_docs_chefs');
+    return saved ? parseInt(saved, 10) : 0;
+  });
+
+  useEffect(() => {
+    const verifierNouveauxDossiersChefs = async () => {
+      if (document.visibilityState !== 'visible') return;
+      try {
+        const res = await API.get('/documents/notifications-attente');
+        const data = res?.data;
+        if (!data) return;
+
+        let totalEnBase = 0;
+        if (Array.isArray(data)) {
+          totalEnBase = data.length;
+        } else if (Array.isArray(data.documents)) {
+          totalEnBase = data.documents.length;
+        } else if (Array.isArray(data.items)) {
+          totalEnBase = data.items.length;
+        } else if (typeof data.count === 'number') {
+          totalEnBase = data.count;
+        } else if (typeof data.total === 'number') {
+          totalEnBase = data.total;
+        } else if (typeof data.nb_documents === 'number') {
+          totalEnBase = data.nb_documents;
+        }
+
+        setTotalDocsChefsActuel(totalEnBase);
+        const nouveaux = Math.max(0, totalEnBase - dernierTotalDocsVus);
+        setNotifChefsCount(nouveaux);
+      } catch {
+      }
+    };
+
+    verifierNouveauxDossiersChefs();
+    const timerChefs = setInterval(verifierNouveauxDossiersChefs, 4000);
+    return () => clearInterval(timerChefs);
+  }, [dernierTotalDocsVus]);
+
 
 
   const verifierApprenantsAvecMention = () => {
@@ -346,7 +532,7 @@ const [filterReleveStatut, setFilterReleveStatut] = useState('');
 
 const [relevesCochesIds, setRelevesCochesIds] = useState([]); 
 
-const telechargerReleveNotesPDF = async (idApprenant, matricule = 'candidat', idDemande = null) => {
+const telechargerRelevePDF = async (idApprenant, matricule = 'candidat', idDemande = null) => {
   if (!idApprenant) {
     alert("⚠️ Identifiant de l'apprenant introuvable dans le registre.");
     return;
@@ -366,7 +552,10 @@ const telechargerReleveNotesPDF = async (idApprenant, matricule = 'candidat', id
     link.remove();
     window.URL.revokeObjectURL(blobUrl);
 
-    marquerRelevesCommeEdites([idApprenant]);
+    if (typeof marquerRelevesCommeEdites === 'function') {
+      marquerRelevesCommeEdites([idApprenant]);
+    }
+    setRelevesCochesIds((prev) => (prev || []).filter((id) => Number(id) !== Number(idApprenant)));
 
     if (idDemande) {
       await API.put(`/demandes/changer-statut-diplome/${idDemande}?statut_cible=TERMINER`);
@@ -375,9 +564,18 @@ const telechargerReleveNotesPDF = async (idApprenant, matricule = 'candidat', id
     }
   } catch (err) {
     console.error("Erreur génération PDF relevé :", err);
-    alert(err.response?.data?.detail || "❌ Impossible de générer le PDF.");
+    if (err.response?.data instanceof Blob) {
+      try {
+        const texteErreur = await err.response.data.text();
+        const jsonErreur = JSON.parse(texteErreur);
+        alert(jsonErreur.detail || "❌ Impossible de générer le PDF du relevé de notes.");
+        return;
+      } catch {}
+    }
+    alert(err.response?.data?.detail || "❌ Impossible de générer le PDF du relevé de notes.");
   }
 };
+
 
 const telechargerRelevesNotesGroupesPDF = async () => {
   if (relevesCochesIds.length === 0) return;
@@ -2929,9 +3127,7 @@ const marquerAccesEnvoye = (chefObj, canal) => {
   }
 
   
-  const nbDemandesEnLigneAttente = (demandes || []).filter(
-    (d) => String(d.statut || '').toUpperCase().trim() === 'EN_ATTENTE'
-  ).length;
+  
 
 
 
@@ -3050,40 +3246,54 @@ const marquerAccesEnvoye = (chefObj, canal) => {
 
               <div 
                 onClick={() => {
-                  setActiveMenu('resultat_etablissement'); 
-                  setNotifChefsCount(0); 
+                  setActiveMenu('resultat_etablissement');
+                  setDernierTotalDocsVus(totalDocsChefsActuel);
+                  localStorage.setItem('dretfp_dernier_total_docs_chefs', String(totalDocsChefsActuel));
+                  setNotifChefsCount(0);
                 }}
+
                 style={{ 
                   position: 'relative', 
                   cursor: 'pointer', 
                   display: 'flex', 
                   alignItems: 'center', 
                   justifyContent: 'center',
-                  width: '35px',
-                  height: '35px',
+                  width: '36px',
+                  height: '36px',
                   borderRadius: '50%', 
-                  background: notifChefsCount > 0 ? '#fde8e8' : '#f1f3f4', 
+                  background: notifChefsCount > 0 ? '#fee2e2' : 'var(--bg-input, #f1f3f4)', 
+                  border: notifChefsCount > 0 ? '1px solid #fca5a5' : '1px solid transparent',
                   transition: 'all 0.2s',
-                  boxShadow: '0 2px 5px rgba(0,0,0,0.05)'
+                  boxShadow: '0 2px 5px rgba(0,0,0,0.06)'
                 }}
-                title={notifChefsCount > 0 ? `🔔 ${notifChefsCount} fiches candidats reçues du terrain !` : "Aucune notification"}
+                title={notifChefsCount > 0 ? `🔔 ${notifChefsCount} nouveau(x) dossier(s) reçu(s) des Chefs de Centre !` : "Aucune nouvelle notification des centres"}
               >
                 <span style={{ fontSize: '1.1rem' }}>🔔</span>
                 {notifChefsCount > 0 && (
                   <span 
                     style={{
-                      position: 'absolute', top: '-4px', right: '-4px',
-                      backgroundColor: '#e53e3e', color: '#ffffff',
-                      fontSize: '0.75rem', fontWeight: 'bold',
-                      padding: '2px 6px', borderRadius: '10px',
-                      boxShadow: '0 2px 4px rgba(0,0,0,0.15)',
-                      animation: 'scaleUpModal 0.3s ease-out'
+                      position: 'absolute', 
+                      top: '-6px', 
+                      right: '-6px',
+                      backgroundColor: '#dc2626', 
+                      color: '#ffffff',
+                      fontSize: '0.72rem', 
+                      fontWeight: '800',
+                      minWidth: '20px',
+                      height: '20px',
+                      padding: '0 5px',
+                      borderRadius: '999px',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      boxShadow: '0 2px 5px rgba(220, 38, 38, 0.45)',
                     }}
                   >
                     {notifChefsCount}
                   </span>
                 )}
               </div>
+
 
               {(() => {
                 const nbDemandesEnLigneAttente = (demandes || []).filter(
@@ -3128,7 +3338,6 @@ const marquerAccesEnvoye = (chefObj, canal) => {
                           display: 'flex',
                           alignItems: 'center',
                           justifyContent: 'center',
-                          border: '2px solid #ffffff',
                           boxShadow: '0 2px 5px rgba(220, 38, 38, 0.45)',
                         }}
                       >
@@ -5311,7 +5520,6 @@ const marquerAccesEnvoye = (chefObj, canal) => {
                                     >
                                       {estDejaRecu ? '✅ Reçu' : '🤝 Reçu'}
                                     </button>
-
                                     <button
                                       type="button"
                                       disabled={!estDejaRecu}
@@ -5325,19 +5533,48 @@ const marquerAccesEnvoye = (chefObj, canal) => {
                                           : "Suppression verrouillée : le candidat n'a pas encore retiré son document"
                                       }
                                       style={{
-                                        backgroundColor: estDejaRecu ? '#fee2e2' : '#e2e8f0',
-                                        color: estDejaRecu ? '#dc2626' : '#94a3b8',
+                                        width: '36px',
+                                        height: '36px',
+                                        borderRadius: '8px',
                                         border: estDejaRecu ? '1px solid #fecaca' : '1px solid #cbd5e1',
-                                        borderRadius: '5px',
-                                        padding: '5px 8px',
-                                        fontSize: '0.78rem',
-                                        fontWeight: '700',
+                                        backgroundColor: estDejaRecu ? '#f7eeee' : '#f7eeee',
+                                        color: estDejaRecu ? '#f71111' : '#94a3b8',
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'center',
                                         cursor: estDejaRecu ? 'pointer' : 'not-allowed',
                                         opacity: estDejaRecu ? 1 : 0.6,
                                         transition: 'all 0.15s ease',
+                                        boxShadow: '0 2px 4px rgba(220, 38, 38, 0.25)',
+                                        transition: 'transform 0.15s ease, background-color 0.2s ease, box-shadow 0.2s ease',
+                                      }}
+                                      onMouseEnter={(e) => {
+                                        e.currentTarget.style.backgroundColor = '#e974748e';
+                                        e.currentTarget.style.transform = 'translateY(-2px) scale(1.05)';
+                                        e.currentTarget.style.boxShadow = '0 4px 10px rgba(230, 229, 229, 0.84)';
+                                      }}
+                                      onMouseLeave={(e) => {
+                                        e.currentTarget.style.backgroundColor = '#f7eeee';
+                                        e.currentTarget.style.transform = 'translateY(0) scale(1)';
+                                        e.currentTarget.style.boxShadow = '0 2px 4px rgba(255, 250, 250, 0.77)';
                                       }}
                                     >
-                                      🗑️
+                                      <svg
+                                        width="17"
+                                        height="17"
+                                        viewBox="0 0 24 24"
+                                        fill="none"
+                                        stroke="currentColor"
+                                        strokeWidth="2.3"
+                                        strokeLinecap="round"
+                                        strokeLinejoin="round"
+                                      >
+                                        <polyline points="3 6 5 6 21 6" />
+                                        <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+                                        <path d="M10 11v6" />
+                                        <path d="M14 11v6" />
+                                        <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
+                                      </svg>
                                     </button>
 
                                   </div>
@@ -7295,15 +7532,17 @@ const marquerAccesEnvoye = (chefObj, canal) => {
 
           {activeMenu === 'resultat_etablissement' && (
             <div>
-              <div style={{ 
-                  display: 'flex', 
-                  justifyContent: 'space-between', 
-                  alignItems: 'center', 
-                  marginTop: '10px', 
-                  marginBottom: '18px',
-                  flexWrap: 'wrap',
-                  gap: '12px'
-                }}>
+               <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    marginTop: '10px',
+                    marginBottom: '18px',
+                    flexWrap: 'wrap',
+                    gap: '12px',
+                  }}
+                >
                   <div>
                     <h3 style={{ margin: 0, color: '#002f6c', fontSize: '1.05rem', fontWeight: '700' }}>
                       Toutes les Chefs de centre déjà occupés
@@ -7313,39 +7552,66 @@ const marquerAccesEnvoye = (chefObj, canal) => {
                     </p>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (typeof setShowAddChefModal === 'function') {
-                        setShowAddChefModal(true);
-                      } else if (typeof setShowModalChef === 'function') {
-                        setShowModalChef(true);
-                      } else {
-                        alert("Formulaire d'ajout prêt à être lié à votre modale !");
-                      }
-                    }}
-                    style={{
-                      backgroundColor: '#1a73e8',
-                      color: '#ffffff',
-                      border: 'none',
-                      borderRadius: '6px',
-                      padding: '10px 16px',
-                      fontWeight: 'bold',
-                      fontSize: '0.85rem',
-                      cursor: 'pointer',
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '8px',
-                      boxShadow: '0 2px 5px rgba(26, 115, 232, 0.25)',
-                      transition: 'background-color 0.2s'
-                    }}
-                    onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#1557b0'; }}
-                    onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = '#1a73e8'; }}
-                  >
-                    <span style={{ fontSize: '1.1rem', lineHeight: '1' }}>+</span>
-                    <span>Ajouter un Chef de Centre</span>
-                  </button>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      onClick={ouvrirArchiveTousDocuments}
+                      style={{
+                        backgroundColor: '#118a62',
+                        color: '#ffffff',
+                        border: 'none',
+                        borderRadius: '6px',
+                        padding: '10px 16px',
+                        fontWeight: 'bold',
+                        fontSize: '0.85rem',
+                        cursor: 'pointer',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '8px',
+                        boxShadow: '0 2px 5px rgba(17, 138, 98, 0.25)',
+                        transition: 'background-color 0.2s',
+                      }}
+                      onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#0e7050'; }}
+                      onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = '#118a62'; }}
+                    >
+                      <span>📂 Tous les documents</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (typeof setShowAddChefModal === 'function') {
+                          setShowAddChefModal(true);
+                        } else if (typeof setShowModalChef === 'function') {
+                          setShowModalChef(true);
+                        } else {
+                          alert("Formulaire d'ajout prêt à être lié à votre modale !");
+                        }
+                      }}
+                      style={{
+                        backgroundColor: '#1a73e8',
+                        color: '#ffffff',
+                        border: 'none',
+                        borderRadius: '6px',
+                        padding: '10px 16px',
+                        fontWeight: 'bold',
+                        fontSize: '0.85rem',
+                        cursor: 'pointer',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '8px',
+                        boxShadow: '0 2px 5px rgba(26, 115, 232, 0.25)',
+                        transition: 'background-color 0.2s',
+                      }}
+                      onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#1557b0'; }}
+                      onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = '#1a73e8'; }}
+                    >
+                      <span style={{ fontSize: '1.1rem', lineHeight: '1' }}>+</span>
+                      <span>Ajouter un Chef de Centre</span>
+                    </button>
+                  </div>
                 </div>
+
               {!selectedChefView ? (
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: '20px', marginTop: '15px' }}>               
                     {(chefsCentre || []).map((chef, index) => {
@@ -8214,6 +8480,275 @@ const marquerAccesEnvoye = (chefObj, canal) => {
               )}
             </div>
           )}
+
+          {activeMenu === 'tous_les_documents' && (() => {
+            const listeEtabsUniques = [...new Set(tousDocsArchives.map((d) => d.nom_etablissement).filter(Boolean))].sort();
+            const listeSessionsUniques = [...new Set(tousDocsArchives.map((d) => d.session).filter(Boolean))].sort((a, b) => b.localeCompare(a));
+            const listeTypesUniques = [...new Set(tousDocsArchives.map((d) => d.categorie).filter(Boolean))].sort();
+
+            const docsFiltres = tousDocsArchives.filter((d) => {
+              const matchEtab = filtreDocEtab === 'Tous' || d.nom_etablissement === filtreDocEtab;
+              const matchSess = filtreDocSession === 'Tous' || String(d.session) === String(filtreDocSession);
+              const matchType = filtreDocType === 'Tous' || d.categorie === filtreDocType;
+              return matchEtab && matchSess && matchType;
+            });
+
+            const baseUrlServeur = (API.defaults?.baseURL || 'http://127.0.0.1:8000').replace(/\/api\/?$/, '');
+
+            return (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    flexWrap: 'wrap',
+                    gap: '12px',
+                    backgroundColor: 'var(--bg-card)',
+                    padding: '16px 20px',
+                    borderRadius: '10px',
+                    border: '1px solid var(--border-color, #e2e8f0)',
+                  }}
+                >
+                  <div>
+                    <h2 style={{ margin: 0, fontSize: '1.15rem', color: '#118a62' }}>
+                      📂 Tous les Documents des Centres ({docsFiltres.length} document(s))
+                    </h2>
+                    <p style={{ margin: '4px 0 0 0', fontSize: '0.84rem', color: 'var(--text-secondary, #64748b)' }}>
+                      Archives permanentes classées par Établissement, Session et Type de document (conservées même après révocation d’un chef de centre).
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setActiveMenu('resultat_etablissement')}
+                    style={{
+                      backgroundColor: '#002f6c',
+                      color: '#ffffff',
+                      border: 'none',
+                      borderRadius: '8px',
+                      padding: '10px 16px',
+                      fontWeight: '700',
+                      fontSize: '0.86rem',
+                      cursor: 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '6px',
+                    }}
+                  >
+                    ← 
+                  </button>
+                </div>
+
+                <div
+                  className="search-filter-bar"
+                  style={{
+                    backgroundColor: 'var(--bg-card)',
+                    padding: '16px',
+                    borderRadius: '10px',
+                    border: '1px solid var(--border-color, #e2e8f0)',
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+                    gap: '14px',
+                  }}
+                >
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: '700', marginBottom: '6px' }}>
+                      🏫 Par Établissement :
+                    </label>
+                    <select
+                      value={filtreDocEtab}
+                      onChange={(e) => setFiltreDocEtab(e.target.value)}
+                      style={{ width: '100%', padding: '9px', borderRadius: '6px', border: '1px solid var(--border-color, #cbd5e1)', backgroundColor: 'var(--bg-card)' }}
+                    >
+                      <option value="Tous">Tous les établissements ({listeEtabsUniques.length})</option>
+                      {listeEtabsUniques.map((et) => (
+                        <option key={et} value={et}>{et}</option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: '700', marginBottom: '6px' }}>
+                      📅 Par Session :
+                    </label>
+                    <select
+                      value={filtreDocSession}
+                      onChange={(e) => setFiltreDocSession(e.target.value)}
+                      style={{ width: '100%', padding: '9px', borderRadius: '6px', border: '1px solid var(--border-color, #cbd5e1)', backgroundColor: 'var(--bg-card)' }}
+                    >
+                      <option value="Tous">Toutes les sessions</option>
+                      {listeSessionsUniques.map((sess) => (
+                        <option key={sess} value={sess}>Session {sess}</option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: '700', marginBottom: '6px' }}>
+                      📑 Par Type de document :
+                    </label>
+                    <select
+                      value={filtreDocType}
+                      onChange={(e) => setFiltreDocType(e.target.value)}
+                      style={{ width: '100%', padding: '9px', borderRadius: '6px', border: '1px solid var(--border-color, #cbd5e1)', backgroundColor: 'var(--bg-card)' }}
+                    >
+                      <option value="Tous">Tous les types</option>
+                      {listeTypesUniques.map((tp) => (
+                        <option key={tp} value={tp}>{tp}</option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div
+                  className="data-table-container"
+                  style={{
+                    backgroundColor: 'var(--bg-card)',
+                    borderRadius: '10px',
+                    border: '1px solid var(--border-color, #e2e8f0)',
+                    padding: '12px',
+                  }}
+                >
+                  {loadingDocsArchives ? (
+                    <p style={{ textAlign: 'center', padding: '30px' }}>⏳ Chargement des archives en cours...</p>
+                  ) : docsFiltres.length === 0 ? (
+                    <p style={{ textAlign: 'center', padding: '30px', color: 'var(--text-secondary, #64748b)' }}>
+                      Aucun document trouvé pour ces critères.
+                    </p>
+                  ) : (
+                    <table className="data-table">
+                      <thead>
+                        <tr>
+                          <th>Établissement</th>
+                          <th>Session</th>
+                          <th>Type</th>
+                          <th>Nom du fichier</th>
+                          <th>Expéditeur</th>
+                          <th>Date d’envoi</th>
+                          <th style={{ textAlign: 'center' }}>Action</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {docsFiltres.map((doc) => (
+                          <tr key={doc.id_document}>
+                            <td style={{ fontWeight: '700', fontSize: '0.84rem' }}>{doc.nom_etablissement}</td>
+                            <td>
+                              <span style={{ backgroundColor: '#e0f2fe', color: '#0369a1', padding: '3px 10px', borderRadius: '12px', fontWeight: '700', fontSize: '0.78rem' }}>
+                                {doc.session}
+                              </span>
+                            </td>
+                            <td style={{ fontWeight: '600', fontSize: '0.82rem' }}>{doc.categorie}</td>
+                            <td style={{ fontSize: '0.82rem' }}>{doc.nom_fichier}</td>
+                            <td style={{ fontSize: '0.8rem', color: 'var(--text-secondary, #64748b)' }}>{doc.chef_username}</td>
+                            <td style={{ fontSize: '0.8rem' }}>{doc.date_envoi || '—'}</td>
+                            <td style={{ textAlign: 'center', verticalAlign: 'middle' }}>
+                              <div style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '8px' }}>
+                                <button
+                                  type="button"
+                                  onClick={() => handleTelechargerDocumentDirect(doc)}
+                                  title={`Télécharger ${doc.nom_fichier} sur votre PC`}
+                                  style={{
+                                    width: '36px',
+                                    height: '36px',
+                                    borderRadius: '8px',
+                                    border: 'none',
+                                    backgroundColor: '#0b2c59',
+                                    color: '#ffffff',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    cursor: 'pointer',
+                                    boxShadow: '0 2px 4px rgba(11, 44, 89, 0.25)',
+                                    transition: 'transform 0.15s ease, background-color 0.2s ease, box-shadow 0.2s ease',
+                                  }}
+                                  onMouseEnter={(e) => {
+                                    e.currentTarget.style.backgroundColor = '#164587';
+                                    e.currentTarget.style.transform = 'translateY(-2px) scale(1.05)';
+                                    e.currentTarget.style.boxShadow = '0 4px 10px rgba(11, 44, 89, 0.35)';
+                                  }}
+                                  onMouseLeave={(e) => {
+                                    e.currentTarget.style.backgroundColor = '#0b2c59';
+                                    e.currentTarget.style.transform = 'translateY(0) scale(1)';
+                                    e.currentTarget.style.boxShadow = '0 2px 4px rgba(11, 44, 89, 0.25)';
+                                  }}
+                                >
+                                  <svg
+                                    width="18"
+                                    height="18"
+                                    viewBox="0 0 24 24"
+                                    fill="none"
+                                    stroke="currentColor"
+                                    strokeWidth="2.4"
+                                    strokeLinecap="round"
+                                    strokeLinejoin="round"
+                                  >
+                                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                                    <polyline points="7 10 12 15 17 10" />
+                                    <line x1="12" y1="15" x2="12" y2="3" />
+                                  </svg>
+                                </button>
+
+
+                                <button
+                                  type="button"
+                                  onClick={() => handleSupprimerDocumentArchive(doc)}
+                                  title={`Supprimer ${doc.nom_fichier}`}
+                                  style={{
+                                    width: '36px',
+                                    height: '36px',
+                                    borderRadius: '8px',
+                                    border: 'none',
+                                    backgroundColor: '#dc2626',
+                                    color: '#ffffff',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    cursor: 'pointer',
+                                    boxShadow: '0 2px 4px rgba(220, 38, 38, 0.25)',
+                                    transition: 'transform 0.15s ease, background-color 0.2s ease, box-shadow 0.2s ease',
+                                  }}
+                                  onMouseEnter={(e) => {
+                                    e.currentTarget.style.backgroundColor = '#b91c1c';
+                                    e.currentTarget.style.transform = 'translateY(-2px) scale(1.05)';
+                                    e.currentTarget.style.boxShadow = '0 4px 10px rgba(220, 38, 38, 0.35)';
+                                  }}
+                                  onMouseLeave={(e) => {
+                                    e.currentTarget.style.backgroundColor = '#dc2626';
+                                    e.currentTarget.style.transform = 'translateY(0) scale(1)';
+                                    e.currentTarget.style.boxShadow = '0 2px 4px rgba(220, 38, 38, 0.25)';
+                                  }}
+                                >
+                                  <svg
+                                    width="17"
+                                    height="17"
+                                    viewBox="0 0 24 24"
+                                    fill="none"
+                                    stroke="currentColor"
+                                    strokeWidth="2.3"
+                                    strokeLinecap="round"
+                                    strokeLinejoin="round"
+                                  >
+                                    <polyline points="3 6 5 6 21 6" />
+                                    <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+                                    <path d="M10 11v6" />
+                                    <path d="M14 11v6" />
+                                    <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
+                                  </svg>
+                                </button>
+                              </div>
+                            </td>
+
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
+
 
           {activeMenu === 'historique' && (
             <div style={{ backgroundColor: 'var(--bg-card)', padding: '25px', borderRadius: '8px', border: '1px solid #dadce0' }}>
@@ -10196,6 +10731,8 @@ const marquerAccesEnvoye = (chefObj, canal) => {
           </div>
         </div>
       )}
+
+      
 
 
 
