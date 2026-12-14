@@ -136,18 +136,60 @@ export default function PortailPublic() {
 
   const chargerDemandesEtudiant = async (im) => {
     if (!im) return;
+    const imPropre = im.trim().toUpperCase();
+
     try {
-      const res = await API.get('/demandes/liste');
-      if (Array.isArray(res.data)) {
-        const propres = res.data.filter(
-          (d) => String(d.im_apprenant || '').trim().toUpperCase() === im.trim().toUpperCase()
-        );
-        setMesDemandes(propres);
+      const [resDemandes, resProfil] = await Promise.all([
+        API.get('/demandes/liste'),
+        API.get(`/auth/verifier-apprenant/${encodeURIComponent(imPropre)}`).catch(() => null),
+      ]);
+
+      const trActuels = resProfil?.data?.titres_retires ?? etudiantConnecte?.titres_retires ?? '';
+      if (resProfil?.data?.existe && trActuels !== etudiantConnecte?.titres_retires) {
+        const majEtudiant = { ...etudiantConnecte, titres_retires: trActuels };
+        setEtudiantConnecte(majEtudiant);
+        localStorage.setItem('dretfp_etudiant', JSON.stringify(majEtudiant));
       }
+
+      const propres = Array.isArray(resDemandes.data)
+        ? resDemandes.data.filter(
+            (d) => String(d.im_apprenant || '').trim().toUpperCase() === imPropre
+          )
+        : [];
+
+      const listeRetires = String(trActuels)
+        .toUpperCase()
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+
+      const demandesCompletes = [...propres];
+      listeRetires.forEach((cleTitre) => {
+        const dejaDansListe = demandesCompletes.some((d) =>
+          sansAccent(d.type_document).includes(cleTitre)
+        );
+        if (!dejaDansListe) {
+          demandesCompletes.push({
+            id_demande: `retire_${cleTitre}`,
+            type_document:
+              cleTitre === 'RELEVE'
+                ? 'RELEVE DE NOTES'
+                : cleTitre === 'DIPLOME'
+                ? 'DIPLOME'
+                : 'ATTESTATION',
+            centre_examen: 'DRETFP AMORON’I MANIA',
+            date_depot: 'Archivé',
+            statut: 'RETIRE',
+          });
+        }
+      });
+
+      setMesDemandes(demandesCompletes);
     } catch (err) {
       console.error("Erreur chargement historique demandes étudiant :", err);
     }
   };
+
 
   useEffect(() => {
     if (etudiantConnecte?.im_apprenant) {
@@ -962,8 +1004,10 @@ export default function PortailPublic() {
                     </thead>
                     <tbody>
                       {mesDemandes.map((dem, idx) => {
-                        const st = String(dem.statut || 'EN_ATTENTE').toUpperCase();
+                        const st = String(dem.statut || 'EN_ATTENTE').toUpperCase().trim();
+                        const estRetire = st === 'RETIRE' || st === 'RETIRÉ';
                         const estTermine = st === 'TERMINER' || st === 'TERMINÉ' || st === 'OBTENU';
+
                         return (
                           <tr key={dem.id_demande ?? idx} style={{ borderBottom: '1px solid var(--border-color, #e2e8f0)' }}>
                             <td style={{ padding: '10px', fontWeight: '700' }}>{dem.type_document}</td>
@@ -973,15 +1017,20 @@ export default function PortailPublic() {
                               <span
                                 style={{
                                   padding: '4px 10px',
-                                  borderRadius: '20px',
+                                  borderRadius: '12px',
                                   fontSize: '0.76rem',
                                   fontWeight: '700',
-                                  backgroundColor: estTermine ? '#dcfce7' : '#fef3c7',
-                                  color: estTermine ? '#166534' : '#92400e',
+                                  backgroundColor: estRetire ? '#dcfce7' : estTermine ? '#d1fae5' : '#fef3c7',
+                                  color: estRetire ? '#15803d' : estTermine ? '#047857' : '#92400e',
                                 }}
                               >
-                                {estTermine ? '✅ Terminé (E-mail envoyé)' : `⏳ ${st.replace('_', ' ')}`}
+                                {estRetire
+                                  ? '🤝 Retiré'
+                                  : estTermine
+                                  ? '✅ Terminé (Prêt pour retrait)'
+                                  : `⏳ ${st.replace('_', ' ')}`}
                               </span>
+
                             </td>
                           </tr>
                         );

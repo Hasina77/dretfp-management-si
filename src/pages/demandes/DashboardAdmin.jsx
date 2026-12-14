@@ -2929,6 +2929,10 @@ const marquerAccesEnvoye = (chefObj, canal) => {
   }
 
   
+  const nbDemandesEnLigneAttente = (demandes || []).filter(
+    (d) => String(d.statut || '').toUpperCase().trim() === 'EN_ATTENTE'
+  ).length;
+
 
 
 
@@ -3081,25 +3085,60 @@ const marquerAccesEnvoye = (chefObj, canal) => {
                 )}
               </div>
 
-              <button 
-                type="button"
-                className="btn-demandes-en-ligne"
-                onClick={() => {
-                  setActiveMenu('demandes_en_ligne'); 
-                  if (typeof setOpenMenuId === 'function') setOpenMenuId(null);
-                }}
-                style={{ 
-                  backgroundColor: '#1ae870', color: '#ffffff', border: 'none', 
-                  borderRadius: '6px', padding: '0 16px', fontWeight: 'bold', 
-                  cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '8px',
-                  height: '36px', boxShadow: '0 2px 5px rgba(26,115,232,0.2)',
-                  transition: 'background-color 0.2s'
-                }}
-                onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#dadcdf'; }}
-                onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = '#1ae870'; }}
-              >
-                🌐 Demandes en Ligne
-              </button>
+              {(() => {
+                const nbDemandesEnLigneAttente = (demandes || []).filter(
+                  (d) => String(d.statut || '').toUpperCase().trim() === 'EN_ATTENTE'
+                ).length;
+
+                return (
+                  <button 
+                    type="button"
+                    className="btn-demandes-en-ligne"
+                    onClick={() => {
+                      setActiveMenu('demandes_en_ligne'); 
+                      if (typeof setOpenMenuId === 'function') setOpenMenuId(null);
+                    }}
+                    style={{ 
+                      position: 'relative',
+                      backgroundColor: '#1ae870', color: '#ffffff', border: 'none', 
+                      borderRadius: '6px', padding: '0 16px', fontWeight: 'bold', 
+                      cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '8px',
+                      height: '36px', boxShadow: '0 2px 5px rgba(26,115,232,0.2)',
+                      transition: 'background-color 0.2s'
+                    }}
+                    onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#15b858'; }}
+                    onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = '#1ae870'; }}
+                  >
+                    <span>🌐 Demandes en Ligne</span>
+
+                    {nbDemandesEnLigneAttente > 0 && (
+                      <span
+                        style={{
+                          position: 'absolute',
+                          top: '-8px',
+                          right: '-8px',
+                          backgroundColor: '#dc2626',
+                          color: '#ffffff',
+                          borderRadius: '999px',
+                          minWidth: '20px',
+                          height: '20px',
+                          padding: '0 5px',
+                          fontSize: '0.72rem',
+                          fontWeight: '800',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          border: '2px solid #ffffff',
+                          boxShadow: '0 2px 5px rgba(220, 38, 38, 0.45)',
+                        }}
+                      >
+                        {nbDemandesEnLigneAttente}
+                      </span>
+                    )}
+                  </button>
+                );
+              })()}
+
             </div>
 
         </div>
@@ -5317,8 +5356,8 @@ const marquerAccesEnvoye = (chefObj, canal) => {
 
           {activeMenu === 'demandes_en_ligne' && (
             <div>
-              <div className="section-title" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span>🌐 Gestion des Demandes Déposées en Ligne (Portail Public)</span>
+              <div style={{  marginBottom: '18px', borderRadius: '10px', padding: '10px', backgroundColor: 'var(--bg-card)', border: '1px solid #424241'}}>
+                <span>🌐 Gestion des Demandes Déposées en Ligne </span>
                 
               </div>
 
@@ -5335,7 +5374,7 @@ const marquerAccesEnvoye = (chefObj, canal) => {
                 </div>
               )}
 
-              <div className="data-table-container" style={{ marginTop: '20px' }}>
+              <div className="data-table-container" style={{  marginBottom: '18px', borderRadius: '10px', padding: '10px', backgroundColor: 'var(--bg-card)', border: '1px solid #424241'}}>
                 <table className="data-table">
                   <thead>
                     <tr>

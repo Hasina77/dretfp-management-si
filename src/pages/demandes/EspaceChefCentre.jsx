@@ -194,27 +194,7 @@ const EspaceChefCentre = () => {
   );
   const nomCentreAffiche =
     etabActuel?.nom_etablissement || etabActuel?.nom || `Centre N° ${idEtabConnecte || 'Régional'}`;
-
-  const handleTelechargerModeleExcel = () => {
-    const modeleLignes = [
-      {
-        'Matricule (IM)': '1CA-0001-DRT',
-        'Nom': 'RAKOTO',
-        'Prénoms': 'Jean Pierre',
-        'Date de Naissance': '15/05/2004',
-        'Lieu de Naissance': 'Ambositra',
-        'Examen': listeExamens[0]?.nom_exam || listeExamens[0]?.nom_examen || 'CAP',
-        'Secteur': listeSecteurs[0]?.nom_secteur || 'BTP',
-        'Filière': listeFilieres[0]?.nom_filiere || 'Génie Civil',
-        'Métier': listeMetiers[0]?.nom_metier || 'Maçonnerie',
-        'Session': new Date().getFullYear(),
-      },
-    ];
-    const ws = XLSX.utils.json_to_sheet(modeleLignes);
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'Candidats_Session');
-    XLSX.writeFile(wb, `Modele_Candidats_${nomCentreAffiche.replace(/\s+/g, '_')}.xlsx`);
-  };
+    
 
   const handleAjouterCandidatListe = (e) => {
     e.preventDefault();
@@ -667,23 +647,6 @@ const EspaceChefCentre = () => {
                   <strong>PDF</strong> (.pdf)
                 </p>
               </div>
-
-              <button
-                type="button"
-                onClick={handleTelechargerModeleExcel}
-                style={{
-                  backgroundColor: '#e6f6ec',
-                  color: '#117a53',
-                  border: '1px solid #a7f3d0',
-                  borderRadius: '6px',
-                  padding: '8px 14px',
-                  fontSize: '0.82rem',
-                  fontWeight: '700',
-                  cursor: 'pointer',
-                }}
-              >
-                📥 Télécharger le modèle Excel (.xlsx)
-              </button>
             </div>
 
             <form onSubmit={handleEnvoyerDocumentOfficiel} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>

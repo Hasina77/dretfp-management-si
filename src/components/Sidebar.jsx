@@ -161,37 +161,67 @@ const Sidebar = ({ activeMenu, setActiveMenu, notifCount, setNotifCount, filterT
 
             <hr style={{ border: 'none', borderTop: '1px solid #e0e0e0', margin: '8px 12px' }} />
 
-            <li 
-              className={`sidebar-item ${activeMenu === 'liste_demandes' ? 'active' : ''}`} 
-              onClick={() => {
-                setActiveMenu('liste_demandes');
-                setFilterType('Tous');
-                setNotifCount(0);
-              }}
-              style={{ display: 'flex', alignItems: 'center', justifyContent: isSidebarOpen ? 'space-between' : 'center', padding: '12px 1.5rem', cursor: 'pointer', color: '#5f6368', whiteSpace: 'nowrap' }}
-              title="Liste des Demandes"
-                onMouseEnter={(e) => {
-                  e.currentTarget.style.backgroundColor = '#f1f3f4';
-                  e.currentTarget.style.transform = 'scale(1.05)';
-                  e.currentTarget.style.color = '#1ae870';
-                }}
-                onMouseLeave={(e) => {
-                  e.currentTarget.style.backgroundColor = activeMenu === 'liste_demandes' ? 'var(--bg-card)' : 'var(--bg-card)';
-                  e.currentTarget.style.transform = 'scale(1)';
-                  e.currentTarget.style.color = activeMenu === 'liste_demandes' ? 'var(--text-primary)' : 'var(--text-primary)';
-                }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
-                <LuFileText style={{ fontSize: '1.35rem', flexShrink: 0 }} />
-                {isSidebarOpen && <span>Liste des Demandes</span>}
-              </div>
-              
-              {isSidebarOpen && notifCount > 0 && (
-                <span style={{ backgroundColor: '#e53e3e', color: 'white', fontSize: '0.75rem', fontWeight: 'bold', padding: '2px 8px', borderRadius: '10px', flexShrink: 0 }}>
-                  {notifCount}
-                </span>
-              )}
-            </li>
+            {(() => {
+              const nbDemandesRecues = (demandes || []).filter(
+                (d) => String(d.statut || '').toUpperCase().trim() === 'RECU'
+              ).length;
+              const totalNotifDemandes = nbDemandesRecues > 0 ? nbDemandesRecues : notifCount;
+
+              return (
+                <li 
+                  className={`sidebar-item ${activeMenu === 'liste_demandes' ? 'active' : ''}`} 
+                  onClick={() => {
+                    setActiveMenu('liste_demandes');
+                    setFilterType('Tous');
+                    setNotifCount(0);
+                  }}
+                  style={{ 
+                    position: 'relative',
+                    display: 'flex', 
+                    alignItems: 'center', 
+                    justifyContent: isSidebarOpen ? 'space-between' : 'center', 
+                    padding: '12px 1.5rem', 
+                    cursor: 'pointer', 
+                    color: '#5f6368', 
+                    whiteSpace: 'nowrap' 
+                  }}
+                  title="Liste des Demandes"
+                  onMouseEnter={(e) => {
+                    e.currentTarget.style.backgroundColor = '#f1f3f4';
+                    e.currentTarget.style.transform = 'scale(1.05)';
+                    e.currentTarget.style.color = '#1ae870';
+                  }}
+                  onMouseLeave={(e) => {
+                    e.currentTarget.style.backgroundColor = activeMenu === 'liste_demandes' ? 'var(--bg-card)' : 'var(--bg-card)';
+                    e.currentTarget.style.transform = 'scale(1)';
+                    e.currentTarget.style.color = activeMenu === 'liste_demandes' ? 'var(--text-primary)' : 'var(--text-primary)';
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
+                    <LuFileText style={{ fontSize: '1.35rem', flexShrink: 0 }} />
+                    {isSidebarOpen && <span>Liste des Demandes</span>}
+                  </div>
+                  
+                  {totalNotifDemandes > 0 && (
+                    <span 
+                      style={{ 
+                        backgroundColor: '#e53e3e', 
+                        color: 'white', 
+                        fontSize: '0.75rem', 
+                        fontWeight: 'bold', 
+                        padding: '2px 8px', 
+                        borderRadius: '10px', 
+                        flexShrink: 0,
+                        ...(isSidebarOpen ? {} : { position: 'absolute', top: '6px', right: '10px', padding: '1px 5px', fontSize: '0.68rem' })
+                      }}
+                    >
+                      {totalNotifDemandes}
+                    </span>
+                  )}
+                </li>
+              );
+            })()}
+
 
             <li 
               className={`sidebar-item ${activeMenu.startsWith('traitement_') ? 'active' : ''}`} 
