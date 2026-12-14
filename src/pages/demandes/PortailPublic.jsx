@@ -328,6 +328,11 @@ export default function PortailPublic() {
 
   const estDocumentDejaDemande = (docId) => {
     const cible = sansAccent(docId);
+    const trEtudiant = String(etudiantConnecte?.titres_retires || '').toUpperCase();
+    if (cible.includes('ATTESTATION') && trEtudiant.includes('ATTESTATION')) return true;
+    if (cible.includes('RELEVE') && trEtudiant.includes('RELEVE')) return true;
+    if (cible.includes('DIPLOME') && trEtudiant.includes('DIPLOME')) return true;
+
     return (mesDemandes || []).some((dem) => {
       const statutDem = sansAccent(dem.statut);
       if (statutDem.includes('REJET')) return false; 

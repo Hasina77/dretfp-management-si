@@ -62,6 +62,9 @@ const DashboardAdmin = () => {
   const [selectedExamen, setSelectedExamen] = useState(null);
   const [openExamenMenuId, setOpenExamenMenuId] = useState(null);
 
+  const [modalRemiseDemande, setModalRemiseDemande] = useState(null); 
+
+
   const [selectedDemande, setSelectedDemande] = useState(null);
   const [showTraiteModal, setShowTraiteModal] = useState(false);
 
@@ -460,25 +463,24 @@ const handleSupprimerTraitementReleve = async (demande, idApprenant) => {
   const idDemande = demande?.id_demande ?? demande?.id;
   if (!idDemande) return;
 
-  const estTermine = ['TERMINER', 'TERMINÉ'].includes(String(demande.statut || '').toUpperCase());
-  const messageConfirm = estTermine
-    ? "Archiver ce relevé déjà édité (le retirer de cette liste de traitement) ?"
-    : "Retirer cette demande de la liste de traitement et la renvoyer en attente ?";
+  const st = String(demande.statut || '').toUpperCase().trim();
+  if (st !== 'RETIRE' && st !== 'RETIRÉ') {
+    alert("⚠️ Action impossible : Ce relevé ne peut être retiré de la liste qu'après avoir été retiré par le candidat (statut Retiré).");
+    return;
+  }
 
-  if (!window.confirm(messageConfirm)) return;
-
-  const nouveauStatut = estTermine ? 'OBTENU' : 'EN_ATTENTE';
+  if (!(await window.confirmModal("Archiver ce relevé déjà retiré par le candidat ?"))) return;
 
   try {
-    await API.put(`/demandes/changer-statut-diplome/${idDemande}?statut_cible=${nouveauStatut}`);
+    await API.put(`/demandes/changer-statut-diplome/${idDemande}?statut_cible=OBTENU`);
     if (idApprenant) {
       setRelevesCochesIds((prev) => prev.filter((id) => Number(id) !== Number(idApprenant)));
     }
     if (typeof chargerDemandes === 'function') await chargerDemandes();
     if (typeof chargerListeDemandes === 'function') await chargerListeDemandes();
   } catch (err) {
-    console.error("Erreur retrait traitement relevé :", err);
-    alert(err.response?.data?.detail || "❌ Impossible de retirer cette ligne.");
+    console.error("Erreur archivage traitement relevé :", err);
+    alert(err.response?.data?.detail || "❌ Impossible d'archiver cette ligne.");
   }
 };
 
@@ -629,16 +631,21 @@ const telechargerAttestationsGroupesPDF = async () => {
 const handleSupprimerTraitementAttestation = async (demande, idApprenant) => {
   const idDemande = demande?.id_demande ?? demande?.id;
   if (!idDemande) return;
-  const estTermine = ['TERMINER', 'TERMINÉ'].includes(String(demande.statut || '').toUpperCase());
-  if (!(await window.confirmModal(estTermine ? "Archiver cette attestation déjà éditée ?" : "Retirer cette demande de la liste de traitement ?"))) return;
 
-  const nouveauStatut = estTermine ? 'OBTENU' : 'EN_ATTENTE';
+  const st = String(demande.statut || '').toUpperCase().trim();
+  if (st !== 'RETIRE' && st !== 'RETIRÉ') {
+    alert("⚠️ Action impossible : Ce document ne peut être retiré de la liste qu'après avoir été retiré par le candidat (statut Retiré).");
+    return;
+  }
+
+  if (!(await window.confirmModal("Archiver cette attestation déjà retirée par le candidat ?"))) return;
+
   try {
-    await API.put(`/demandes/changer-statut-diplome/${idDemande}?statut_cible=${nouveauStatut}`);
+    await API.put(`/demandes/changer-statut-diplome/${idDemande}?statut_cible=OBTENU`);
     if (idApprenant) setAttestationsCochesIds((prev) => prev.filter((id) => Number(id) !== Number(idApprenant)));
     if (typeof chargerDemandes === 'function') await chargerDemandes();
   } catch (err) {
-    alert("❌ Impossible de retirer cette ligne.");
+    alert("❌ Impossible d'archiver cette ligne.");
   }
 };
 
@@ -1271,7 +1278,7 @@ const peutSupprimerApprenant = (apprenantObj) => {
 
       
       return {
-        'Matricule (IM)': String(item.im_apprenant).trim().toUpperCase(),
+        'N° d inscription': String(item.im_apprenant).trim().toUpperCase(),
         'Nom': String(item.nom_apprenant || "").toUpperCase().trim(),
         'Prénoms': String(item.prenom_apprenant || "").trim(),
         'Date de Naissance': datePropre,
@@ -1545,9 +1552,11 @@ const peutSupprimerApprenant = (apprenantObj) => {
   const catalogueGlobalDemandes = typeof listeDemandes !== 'undefined' ? listeDemandes : (typeof demandes !== 'undefined' ? demandes : []);
   
   const diplomesTraitesFiltres = catalogueGlobalDemandes.filter(d => {
-    const estUnDiplome = (d.type_document || "").toUpperCase() === 'DIPLOME';
+    const docUpper = (d.type_document || "").toUpperCase();
+    const estUnDiplome = docUpper.includes('DIPLOME') || docUpper.includes('DIPLÔME');
     
-    const estValide = ['EN_TRAITEMENT', 'EN_COURS', 'OBTENU', 'TERMINER', 'EN_ATTENTE'].includes((d.statut || "").toUpperCase());
+    const statutDmd = (d.statut || "").toUpperCase().trim();
+    const estValide = ['EN_TRAITEMENT', 'EN_COURS', 'OBTENU', 'TERMINER', 'TERMINÉ', 'RETIRE', 'RETIRÉ'].includes(statutDmd);
     if (!estUnDiplome || !estValide) return false;
 
     const texteRecherche = searchTraitement.toLowerCase().trim();
@@ -1561,11 +1570,13 @@ const peutSupprimerApprenant = (apprenantObj) => {
     const centreDmd = (d.centre_examen || "LTP AMBOSITRA").toUpperCase();
     const matchCentre = filterCentreTraitement === 'Tous' || centreDmd === filterCentreTraitement.toUpperCase();
 
-    const statutDmd = (d.statut || "EN_TRAITEMENT").toUpperCase();
-    const matchStatut = filterStatutTraitement === 'Tous' || statutDmd === filterStatutTraitement.toUpperCase();
+    const matchStatut = filterStatutTraitement === 'Tous'
+      || (filterStatutTraitement === 'TERMINER' && ['TERMINER', 'TERMINÉ', 'OBTENU', 'RETIRE', 'RETIRÉ'].includes(statutDmd))
+      || (filterStatutTraitement === 'EN_COURS' && ['EN_COURS', 'EN_TRAITEMENT'].includes(statutDmd));
 
     return matchTexte && matchSession && matchCentre && matchStatut;
   });
+
 
 
   
@@ -1575,7 +1586,7 @@ const peutSupprimerApprenant = (apprenantObj) => {
     if (!item) return false;
 
     const statutItem = (item.statut || "EN_ATTENTE").toString().toUpperCase();
-    const estPrisEnCharge = ['RECU', 'EN_TRAITEMENT', 'EN_COURS', 'TERMINER', 'OBTENU'].includes(statutItem);
+    const estPrisEnCharge = ['RECU', 'EN_TRAITEMENT', 'EN_COURS', 'TERMINER', 'TERMINÉ', 'OBTENU', 'RETIRE'].includes(statutItem);
     if (!estPrisEnCharge) return false;
 
     const nomAchercher = (item.nom_complet || item.nom || "").toString().toLowerCase();
@@ -1772,23 +1783,34 @@ const peutSupprimerApprenant = (apprenantObj) => {
     }
   };
 
-  const handleEnvoyerAuTraitement = async () => {
-    if (!selectedDemande) return;
-    const idCible = selectedDemande.id_demande ?? selectedDemande.id;
-
-    try {
-      await API.put(`/demandes/changer-statut-diplome/${idCible}?statut_cible=RECU`);
-
-      alert(`📥 Dossier de ${selectedDemande.nom_complet || 'l\'apprenant'} pris en charge et transféré dans la Liste des Demandes !`);
-      
-      if (typeof chargerDemandes === 'function') await chargerDemandes(); 
-      setShowTraiteModal(false);
-      setSelectedDemande(null);
-    } catch (err) {
-      console.error(err);
-      alert("Erreur lors de la prise en charge du dossier.");
+   const handleEnvoyerAuTraitement = async () => {
+    if (!demandesListeCochees || demandesListeCochees.length === 0) {
+      alert("⚠️ Veuillez cocher au moins une demande dans la Liste des Demandes avant de l'envoyer en traitement.");
+      return;
     }
+
+    if (!(await window.confirmModal(`📤 Voulez-vous envoyer en traitement les ${demandesListeCochees.length} demande(s) sélectionnée(s) ?`))) {
+      return;
+    }
+
+    let succesCount = 0;
+    for (const idLigne of demandesListeCochees) {
+      try {
+        await API.put(`/demandes/changer-statut-diplome/${idLigne}?statut_cible=EN_COURS`);
+        succesCount++;
+      } catch (err) {
+        console.error(`❌ Échec de transfert pour la demande ID ${idLigne} :`, err);
+      }
+    }
+
+    alert(`✅ ${succesCount} demande(s) envoyée(s) avec succès vers la Liste de Traitement.`);
+
+    if (typeof chargerDemandes === 'function') await chargerDemandes();
+    if (typeof chargerApprenants === 'function') await chargerApprenants();
+    setDemandesListeCochees([]);
   };
+
+
 
 
 
@@ -2379,7 +2401,7 @@ const chargerDemandes = async () => {
   const handleActionGroupesDemandes = async (typeDoc) => {
     if (!apprenantsCoches || apprenantsCoches.length === 0) return;
 
-    if (!(await window.confirmModal(`❓ Voulez-vous générer et valider automatiquement les demandes de ${typeDoc.toLowerCase()} pour les ${apprenantsCoches.length} apprenant(s) sélectionné(s) ?`))) {
+    if (!(await window.confirmModal(`❓ Voulez-vous enregistrer les demandes de ${typeDoc.toLowerCase()} pour les ${apprenantsCoches.length} apprenant(s) sélectionné(s) dans la Liste des Demandes ?`))) {
       return;
     }
 
@@ -2403,10 +2425,8 @@ const chargerDemandes = async () => {
         nom_complet: nomCompletCalcule,
         type_document: String(typeDoc).trim().toUpperCase(),
         centre_examen: String(nomCentreExamen).trim(),
-        statut: "EN_TRAITEMENT"
+        statut: "RECU"
       };
-
-
 
       try {
         await API.post('/demandes/creer', payload);
@@ -2417,7 +2437,7 @@ const chargerDemandes = async () => {
       }
     }
 
-    alert(` Opération de masse achevée :\n✅ ${succesCount} demande(s) de ${typeDoc.toLowerCase()} enregistrée(s) avec succès dans la base MySQL.\n❌ ${erreursCount} échec(s).`);
+    alert(`Opération achevée :\n✅ ${succesCount} demande(s) de ${typeDoc.toLowerCase()} ajoutée(s) à la Liste des Demandes.\n❌ ${erreursCount} échec(s).`);
 
     if (typeof chargerDemandes === 'function') await chargerDemandes();
     if (typeof chargerApprenants === 'function') await chargerApprenants();
@@ -2425,6 +2445,8 @@ const chargerDemandes = async () => {
     setApprenantsCoches([]); 
     setNotifCount(prev => prev + succesCount); 
   };
+
+
 
 
   const handleSuppressionGroupesApprenants = async () => {
@@ -2611,72 +2633,94 @@ const chargerDemandes = async () => {
   };
 
   const handleExporterGroupesDiplomesExcel = async () => {
-    if (!diplomesCoches || diplomesCoches.length === 0) return;
-
-    if (!(await window.confirmModal(`📊 Voulez-vous exporter les ${diplomesCoches.length} diplôme(s) sélectionné(s) en Excel ?`))) {
+    if (!diplomesCoches || diplomesCoches.length === 0) {
+      alert("⚠️ Veuillez cocher au moins un diplôme à exporter.");
       return;
     }
 
-    const catalogue = typeof listeDemandes !== 'undefined' ? listeDemandes : (typeof demandes !== 'undefined' ? demandes : []);
+    if (!(await window.confirmModal(`📊 Voulez-vous exporter les ${diplomesCoches.length} diplôme(s) sélectionné(s) en Excel et finaliser leur traitement ?`))) {
+      return;
+    }
+
+    const catalogue = Array.isArray(catalogueGlobalDemandes) && catalogueGlobalDemandes.length > 0
+      ? catalogueGlobalDemandes
+      : (Array.isArray(demandes) ? demandes : []);
+
     const lignesAExporter = [];
-    let succesCount = 0;
+    const idsValides = [];
 
     for (const idLigne of diplomesCoches) {
-      const dmd = catalogue.find(d => (d.id_demande ?? d.id) === idLigne);
+      const dmd = catalogue.find((d, idx) => String(d.id_demande ?? d.id ?? idx) === String(idLigne));
       if (!dmd) continue;
 
-      const cibleApprenant = (apprenants || []).find(app => String(app.im_apprenant).trim() === String(dmd.im_apprenant).trim());
-      const etabTrouve = (listeEtablissements || []).find(e => (e.id_etablissement ?? e.id ?? e.id_centre)?.toString() === cibleApprenant?.etablissement_id?.toString());
+      idsValides.push(dmd.id_demande ?? dmd.id);
+
+      const cibleApprenant = (apprenants || []).find(
+        (app) => String(app.im_apprenant || '').trim().toUpperCase() === String(dmd.im_apprenant || '').trim().toUpperCase()
+      );
+      const etabTrouve = (listeEtablissements || []).find(
+        (e) => String(e.id_etablissement ?? e.id ?? e.id_centre) === String(cibleApprenant?.etablissement_id)
+      );
       const nomEtablissement = etabTrouve ? (etabTrouve.nom_etablissement || etabTrouve.nom) : (dmd.centre_examen || "Non spécifié");
-      const nomSec = (listeSecteurs || []).find(s => (s.id_secteur ?? s.id)?.toString() === cibleApprenant?.secteur_id?.toString())?.nom_secteur || "Non spécifié";
-      const nomFil = (listeFilieres || []).find(f => (f.id_filiere ?? f.id)?.toString() === cibleApprenant?.filiere_id?.toString())?.nom_filiere || "Non spécifiée";
-      const nomMet = (listeMetiers || []).find(m => (m.id_metier ?? m.id)?.toString() === cibleApprenant?.metier_id?.toString())?.nom_metier || "Non spécifié";
+      const nomSec = (listeSecteurs || []).find((s) => String(s.id_secteur ?? s.id) === String(cibleApprenant?.secteur_id))?.nom_secteur || "Non spécifié";
+      const nomFil = (listeFilieres || []).find((f) => String(f.id_filiere ?? f.id) === String(cibleApprenant?.filiere_id))?.nom_filiere || "Non spécifiée";
+      const nomMet = (listeMetiers || []).find((m) => String(m.id_metier ?? m.id) === String(cibleApprenant?.metier_id))?.nom_metier || "Non spécifié";
+      const examTrouve = (listeExamens || []).find(
+        (ex) => String(ex.id_examen ?? ex.id) === String(cibleApprenant?.examen_id ?? dmd.examen_id)
+      );
+      const nomExamenExport =
+        examTrouve?.nom_exam ||
+        examTrouve?.nom_examen ||
+        cibleApprenant?.nom_exam ||
+        cibleApprenant?.nom_examen ||
+        "DIPLÔME";
 
       lignesAExporter.push({
-        'MATRICULE (IM)': dmd.im_apprenant || 'N/A',
+        'N° dinscription': dmd.im_apprenant || 'N/A',
         'NOM': cibleApprenant?.nom_apprenant || dmd.nom_complet || 'INCONNU',
         'PRÉNOMS': cibleApprenant?.prenom_apprenant || '',
         'DATE DE NAISSANCE': cibleApprenant?.date_naiss || '',
         'LIEU DE NAISSANCE': (cibleApprenant?.lieu_naiss || '').toUpperCase(),
-        'EXAMEN (DIPLÔME)': String(cibleApprenant?.examen_id || dmd.type_document || 'DIPLOME').toUpperCase(),
+        'EXAMEN (DIPLÔME)': String(nomExamenExport).toUpperCase(),
         'ÉTABLISSEMENT / CENTRE': nomEtablissement,
         'SECTEUR': nomSec,
         'FILIÈRE': nomFil,
         'MÉTIER': nomMet,
         'SESSION': cibleApprenant?.session || dmd.session || '',
         'MENTION': String(cibleApprenant?.mention || 'Passable').toUpperCase(),
-        'STATUT DOCUMENT': 'En cours' 
       });
+    }
+
+    if (lignesAExporter.length === 0) {
+      alert("❌ Aucune donnée correspondante trouvée pour l'exportation. Actualisez la page et réessayez.");
+      return;
     }
 
     try {
       const feuilleTravail = XLSX.utils.json_to_sheet(lignesAExporter);
       const classeur = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(classeur, feuilleTravail, "Registre");
-      XLSX.writeFile(classeur, `DRETFP_Export_Diplomes.xlsx`);
+      XLSX.utils.book_append_sheet(classeur, feuilleTravail, "Registre_Diplomes");
+      XLSX.writeFile(classeur, `DRETFP_Export_Diplomes_${new Date().toISOString().slice(0, 10)}.xlsx`);
 
-      for (const idLigne of diplomesCoches) {
-        const dmd = catalogue.find(d => (d.id_demande ?? d.id) === idLigne);
-        if (!dmd) continue;
-        const idCible = dmd.id_demande ?? d.id;
-
-        await API.put(`/demandes/modifier/${idCible}`, {
-          ...dmd,
-          statut: 'EN_COURS'
-        });
+      let succesCount = 0;
+      for (const idCible of idsValides) {
+        if (!idCible) continue;
+        await API.put(`/demandes/changer-statut-diplome/${idCible}?statut_cible=TERMINER`);
         succesCount++;
       }
 
-      alert(`✅ Fichier Excel téléchargé avec succès !\n🚀 Les ${succesCount} diplômes cochés passent désormais au statut "En cours".`);
-
+      alert(`✅ Fichier Excel téléchargé avec succès !\n🚀 Les ${succesCount} diplôme(s) cochés passent désormais au statut "Terminé".`);
     } catch (err) {
       console.error("❌ Erreur d'exportation Excel :", err);
-      alert("⚠️ Erreur réseau lors de la mise à jour des statuts dans MySQL.");
+      alert(`❌ Erreur lors de l'exportation : ${err.message || "Vérifiez la console du navigateur."}`);
     }
 
     if (typeof chargerDemandes === 'function') await chargerDemandes();
-    setDiplomesCoches([]); 
+    if (typeof chargerApprenants === 'function') await chargerApprenants();
+    setDiplomesCoches([]);
   };
+
+
 
   const handleBasculerStatutObtenu = async (demandeSelectionnee) => {
     if (!demandeSelectionnee) return;
@@ -2769,24 +2813,66 @@ const marquerAccesEnvoye = (chefObj, canal) => {
 };
 
 
-const soumettreDemandeEnLigne = async (donneesFormulaire) => {
-  const payload = {
-    im_apprenant: donneesFormulaire.matricule,
-    nom_apprenant: donneesFormulaire.nom,
-    prenom_apprenant: donneesFormulaire.prenom || "",
-    session: parseInt(donneesFormulaire.anneeSession),
-    type_document: donneesFormulaire.typeDoc 
+  const handleConfirmerRemiseCandidat = async () => {
+    if (!modalRemiseDemande) return;
+    const idDem = modalRemiseDemande.id_demande ?? modalRemiseDemande.id;
+    try {
+      await API.put(`/demandes/changer-statut-diplome/${idDem}?statut_cible=RETIRE`);
+      setModalRemiseDemande(null);
+
+      if (typeof chargerDemandes === 'function') await chargerDemandes();
+      if (typeof chargerApprenants === 'function') await chargerApprenants();
+      if (typeof fetchApprenants === 'function') await fetchApprenants();
+
+      alert("✅ Remise confirmée : le document est marqué comme Retiré (Reçu) sur les deux listes.");
+    } catch (err) {
+      alert(err.response?.data?.detail || "❌ Erreur lors de la validation du retrait.");
+    }
   };
 
-  try {
-    const response = await axios.post('http://localhost:8000/api/demandes/recevoir-enligne', payload);
-    alert("✅ Votre demande a bien été envoyée à la Direction Régionale. Statut : En attente.");
-  } catch (err) {
-    alert(`⚠️ Échec de l'envoi : ${err.response?.data?.detail || "Serveur injoignable"}`);
-  }
-};
 
-   const handlePrendreEnChargeGroupes = async () => {
+  const handleSupprimerUneDemande = async (demande) => {
+    const idDem = demande.id_demande ?? demande.id;
+    const st = String(demande.statut || '').toUpperCase().trim();
+
+    if (st !== 'RETIRE' && st !== 'RETIRÉ') {
+      alert("⚠️ Suppression impossible : Cette demande ne peut être supprimée qu'après le retrait du document par le candidat (statut Reçu / Retiré).");
+      return;
+    }
+
+    if (!(await window.confirmModal(`Voulez-vous vraiment supprimer la demande de ${demande.nom_complet || demande.im_apprenant} (${demande.type_document}) ?`))) {
+      return;
+    }
+
+    try {
+      await API.delete(`/demandes/supprimer/${idDem}`);
+      if (typeof chargerDemandes === 'function') await chargerDemandes();
+      if (typeof chargerApprenants === 'function') await chargerApprenants();
+      alert("🗑️ Demande supprimée avec succès.");
+    } catch (err) {
+      alert(err.response?.data?.detail || "❌ Impossible de supprimer cette demande.");
+    }
+  };
+
+
+  const soumettreDemandeEnLigne = async (donneesFormulaire) => {
+    const payload = {
+      im_apprenant: donneesFormulaire.matricule,
+      nom_apprenant: donneesFormulaire.nom,
+      prenom_apprenant: donneesFormulaire.prenom || "",
+      session: parseInt(donneesFormulaire.anneeSession),
+      type_document: donneesFormulaire.typeDoc 
+    };
+
+    try {
+      const response = await axios.post('http://localhost:8000/api/demandes/recevoir-enligne', payload);
+      alert("✅ Votre demande a bien été envoyée à la Direction Régionale. Statut : En attente.");
+    } catch (err) {
+      alert(`⚠️ Échec de l'envoi : ${err.response?.data?.detail || "Serveur injoignable"}`);
+    }
+  };
+
+  const handlePrendreEnChargeGroupes = async () => {
     if (!demandesEnLigneCochees || demandesEnLigneCochees.length === 0) return;
 
     if (!(await window.confirmModal(`📥 Voulez-vous prendre en charge et transférer les ${demandesEnLigneCochees.length} demande(s) sélectionnée(s) ?`))) {
@@ -2809,10 +2895,12 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
       }
     }
 
-    alert(`📊 Opération terminée :\n✅ ${succesCount} demande(s) en ligne transférée(s) avec succès.`);
+    alert(`📊 Opération terminée :\n✅ ${succesCount} demande(s) en ligne transférée(s) dans la Liste des Demandes.`);
     if (typeof chargerDemandes === 'function') await chargerDemandes();
     setDemandesEnLigneCochees([]);
   };
+
+
 
   useEffect(() => {
     if (window.location.pathname === '/demande-en-ligne') {
@@ -2839,6 +2927,9 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
       </div>
     );
   }
+
+  
+
 
 
 
@@ -3989,87 +4080,138 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
               </div>
               <div >
                 <div style={{  marginBottom: '18px', borderRadius: '10px', padding: '10px', backgroundColor: 'var(--bg-card)', border: '1px solid #424241'}}>
-                  {apprenantsCoches.length > 0 && (
-                    <div 
-                      className="bulk-actions-banner"
-                      style={{
-                        display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-                        backgroundColor: '#e8f0fe', border: '1px solid #f0f3f7', borderRadius: '6px',
-                        padding: '12px 20px', marginBottom: '15px', animation: 'fadeIn 0.2s ease-in-out'
-                      }}
-                    >
-                      <div style={{ color: '#22b83b', fontWeight: '600', fontSize: '0.95rem' }}>
-                        En général : <strong>{apprenantsCoches.length}</strong> apprenant(s) sélectionné(s)
-                      </div>
-                      
-                      <div style={{ display: 'flex', gap: '10px' }}>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (!verifierApprenantsAvecMention()) return; 
-                            handleActionGroupesDemandes('ATTESTATION');
+                  {apprenantsCoches.length > 0 && (() => {
+                    const verifierDejaDemandePourTous = (motCle) => {
+                      return apprenantsCoches.every((item) => {
+                        const candidat = typeof item === 'object'
+                          ? item
+                          : (apprenants || []).find((a) => (a.id_apprenant ?? a.id) === item);
+                        if (!candidat) return false;
+                        
+                        const trApp = String(candidat.titres_retires || '').toUpperCase();
+                        if (trApp.includes(motCle)) return true;
+
+                        const imClean = String(candidat.im_apprenant || candidat.im || '').trim().toUpperCase();
+
+                        return (demandes || []).some((d) => {
+                          if (String(d.im_apprenant || '').trim().toUpperCase() !== imClean) return false;
+                          const docNorm = String(d.type_document || '')
+                            .normalize('NFD')
+                            .replace(/[\u0300-\u036f]/g, '')
+                            .replace(/_/g, ' ')
+                            .toUpperCase();
+                          return docNorm.includes(motCle);
+                        });
+                      });
+                    };
+
+
+                    const attestationDejaFaite = verifierDejaDemandePourTous('ATTESTATION');
+                    const releveDejaFait = verifierDejaDemandePourTous('RELEVE');
+                    const diplomeDejaFait = verifierDejaDemandePourTous('DIPLOME');
+
+                    return (
+                      <div 
+                        className="bulk-actions-banner"
+                        style={{
+                          display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+                          backgroundColor: '#e8f0fe', border: '1px solid #f0f3f7', borderRadius: '6px',
+                          padding: '12px 20px', marginBottom: '15px', animation: 'fadeIn 0.2s ease-in-out'
+                        }}
+                      >
+                        <div style={{ color: '#22b83b', fontWeight: '600', fontSize: '0.95rem' }}>
+                          En général : <strong>{apprenantsCoches.length}</strong> apprenant(s) sélectionné(s)
+                        </div>
+                        
+                        <div style={{ display: 'flex', gap: '10px' }}>
+                          <button
+                            type="button"
+                            disabled={attestationDejaFaite}
+                            title={attestationDejaFaite ? "Attestation déjà demandée pour les candidats sélectionnés" : ""}
+                            onClick={() => {
+                              if (attestationDejaFaite || !verifierApprenantsAvecMention()) return; 
+                              handleActionGroupesDemandes('ATTESTATION');
                             }}
-                            style={{ backgroundColor: '#90e9c4', color: '#ffffff', border: 'none', borderRadius: '4px', padding: '8px 14px', fontWeight: 'bold', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '5px', fontSize: '0.88rem' }}
+                            style={{
+                              backgroundColor: attestationDejaFaite ? '#cbd5e1' : '#90e9c4',
+                              color: '#ffffff', border: 'none', borderRadius: '4px', padding: '8px 14px',
+                              fontWeight: 'bold', cursor: attestationDejaFaite ? 'not-allowed' : 'pointer',
+                              display: 'flex', alignItems: 'center', gap: '5px', fontSize: '0.88rem',
+                              opacity: attestationDejaFaite ? 0.65 : 1
+                            }}
                             onMouseEnter={(e) => {
-                              e.currentTarget.style.backgroundColor = '#5777b8';
-                              e.currentTarget.style.color = '#ffffff';
+                              if (!attestationDejaFaite) e.currentTarget.style.backgroundColor = '#5777b8';
                             }}
                             onMouseLeave={(e) => {
-                              e.currentTarget.style.backgroundColor = '#90e9c4';
-                              e.currentTarget.style.color = '#ffffff';
+                              if (!attestationDejaFaite) e.currentTarget.style.backgroundColor = '#90e9c4';
                             }}
-                        >
-                          📜 Demande Attestations
-                        </button>
+                          >
+                            📜 {attestationDejaFaite ? 'Attestation déjà demandée' : 'Demande Attestations'}
+                          </button>
 
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const sansNotes = apprenantsCoches.filter((item) => {
-                              const candidat = typeof item === 'object'
-                                ? item
-                                : (apprenants || []).find((a) => (a.id_apprenant ?? a.id) === item);
-                              return !candidat || !candidat.mention;
-                            });
+                          <button
+                            type="button"
+                            disabled={releveDejaFait}
+                            title={releveDejaFait ? "Relevé de notes déjà demandé pour les candidats sélectionnés" : ""}
+                            onClick={() => {
+                              if (releveDejaFait) return;
+                              const sansNotes = apprenantsCoches.filter((item) => {
+                                const candidat = typeof item === 'object'
+                                  ? item
+                                  : (apprenants || []).find((a) => (a.id_apprenant ?? a.id) === item);
+                                return !candidat || !candidat.mention;
+                              });
 
-                            if (sansNotes.length > 0) {
-                              alert("⚠️ Action bloquée : Certains apprenants cochés n'ont pas encore de notes importées (Mention vide). Importez d'abord leurs notes.");
-                              return;
-                            }
+                              if (sansNotes.length > 0) {
+                                alert("⚠️ Action bloquée : Certains apprenants cochés n'ont pas encore de notes importées (Mention vide). Importez d'abord leurs notes.");
+                                return;
+                              }
 
-                            handleActionGroupesDemandes('RELEVE_NOTES');
-                          }}
-                          style={{ backgroundColor: '#90e9c4', color: '#ffffff', border: 'none', borderRadius: '4px', padding: '8px 14px', fontWeight: 'bold', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '5px', fontSize: '0.88rem' }}
-                          onMouseEnter={(e) => {
-                            e.currentTarget.style.backgroundColor = '#5777b8';
-                            e.currentTarget.style.color = '#ffffff';
-                          }}
-                          onMouseLeave={(e) => {
-                            e.currentTarget.style.backgroundColor = '#90e9c4';
-                            e.currentTarget.style.color = '#ffffff';
-                          }}
-                        >
-                          📜 Demande Relevé de Notes
-                        </button>
-                        
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (!verifierApprenantsAvecMention()) return; 
-                            handleActionGroupesDemandes('DIPLOME');
+                              handleActionGroupesDemandes('RELEVE DE NOTES');
                             }}
-                          style={{ backgroundColor: '#90e9c4', color: '#ffffff', border: 'none', borderRadius: '4px', padding: '8px 14px', fontWeight: 'bold', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '5px', fontSize: '0.88rem' }}
-                          onMouseEnter={(e) => {
-                            e.currentTarget.style.backgroundColor = '#5777b8';
-                            e.currentTarget.style.color = '#ffffff';
-                          }}
-                          onMouseLeave={(e) => {
-                            e.currentTarget.style.backgroundColor = '#90e9c4';
-                            e.currentTarget.style.color = '#ffffff';
-                          }}
-                        >
-                          🎓 Demande Diplômes
-                        </button>
+                            style={{
+                              backgroundColor: releveDejaFait ? '#cbd5e1' : '#90e9c4',
+                              color: '#ffffff', border: 'none', borderRadius: '4px', padding: '8px 14px',
+                              fontWeight: 'bold', cursor: releveDejaFait ? 'not-allowed' : 'pointer',
+                              display: 'flex', alignItems: 'center', gap: '5px', fontSize: '0.88rem',
+                              opacity: releveDejaFait ? 0.65 : 1
+                            }}
+                            onMouseEnter={(e) => {
+                              if (!releveDejaFait) e.currentTarget.style.backgroundColor = '#5777b8';
+                            }}
+                            onMouseLeave={(e) => {
+                              if (!releveDejaFait) e.currentTarget.style.backgroundColor = '#90e9c4';
+                            }}
+                          >
+                            📜 {releveDejaFait ? 'Relevé déjà demandé' : 'Demande Relevé de Notes'}
+                          </button>
+                          
+                          <button
+                            type="button"
+                            disabled={diplomeDejaFait}
+                            title={diplomeDejaFait ? "Diplôme déjà demandé pour les candidats sélectionnés" : ""}
+                            onClick={() => {
+                              if (diplomeDejaFait || !verifierApprenantsAvecMention()) return; 
+                              handleActionGroupesDemandes('DIPLOME');
+                            }}
+                            style={{
+                              backgroundColor: diplomeDejaFait ? '#cbd5e1' : '#90e9c4',
+                              color: '#ffffff', border: 'none', borderRadius: '4px', padding: '8px 14px',
+                              fontWeight: 'bold', cursor: diplomeDejaFait ? 'not-allowed' : 'pointer',
+                              display: 'flex', alignItems: 'center', gap: '5px', fontSize: '0.88rem',
+                              opacity: diplomeDejaFait ? 0.65 : 1
+                            }}
+                            onMouseEnter={(e) => {
+                              if (!diplomeDejaFait) e.currentTarget.style.backgroundColor = '#5777b8';
+                            }}
+                            onMouseLeave={(e) => {
+                              if (!diplomeDejaFait) e.currentTarget.style.backgroundColor = '#90e9c4';
+                            }}
+                          >
+                            🎓 {diplomeDejaFait ? 'Diplôme déjà demandé' : 'Demande Diplômes'}
+                          </button>
+      
+
 
                         {(() => {
                           const catalogueApp = apprenants || apprenantsRégion || [];
@@ -4116,7 +4258,8 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
 
                       </div>
                     </div>
-                  )}
+                  );
+                })()}
 
 
                   <table className="data-table">
@@ -4259,17 +4402,37 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                                     (d) => String(d.im_apprenant || d.im || d.matricule || '').trim().toUpperCase() === imCandidat
                                   );
 
+                                  const titresRetiresApp = String(item.titres_retires || '')
+                                    .toUpperCase()
+                                    .split(',')
+                                    .map((s) => s.trim())
+                                    .filter(Boolean);
+
                                   const getInfoStatut = (motsCles) => {
+                                    const estDejaRetirePermanent = motsCles.some((mot) =>
+                                      titresRetiresApp.some((tr) => tr.includes(mot))
+                                    );
+                                    if (estDejaRetirePermanent) {
+                                      return { label: 'Retiré', bg: '#dcfce7', color: '#15803d', icon: '🤝' };
+                                    }
+
                                     const demTrouvee = demandesCandidat.find((d) => {
-                                      const doc = String(d.type_document || d.document || '').toUpperCase();
+                                      const doc = String(d.type_document || d.document || '')
+                                        .normalize('NFD')
+                                        .replace(/[\u0300-\u036f]/g, '')
+                                        .toUpperCase();
                                       return motsCles.some((mot) => doc.includes(mot));
                                     });
+
 
                                     if (!demTrouvee) {
                                       return { label: 'Aucune', bg: '#f1f3f4', color: '#5f6368', icon: '✖' };
                                     }
 
-                                    const st = String(demTrouvee.statut || '').toUpperCase();
+                                    const st = String(demTrouvee.statut || '').toUpperCase().trim();
+                                    if (st === 'RETIRE' || st === 'RETIRÉ') {
+                                      return { label: 'Retiré', bg: '#dcfce7', color: '#15803d', icon: '🤝' };
+                                    }
                                     if (st === 'OBTENU' || st === 'TERMINER' || st === 'TERMINÉ') {
                                       return { label: st === 'OBTENU' ? 'Obtenu' : 'Terminé', bg: '#e6f4ea', color: '#137333', icon: '✅' };
                                     }
@@ -4308,7 +4471,9 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                                           gap: '6px'
                                         }}
                                       >
-                                        <span style={{fontSize: '0.68rem'}}>{nbDemandesActives > 0 ? `📋 ${nbDemandesActives}/3` : '✖Aucune'}</span>
+                                        <span style={{ fontSize: '0.68rem' }}>
+                                          {nbDemandesActives > 0 ? `📋 ${nbDemandesActives}/3` : '✖Aucune'}
+                                        </span>
                                         <span style={{ fontSize: '0.7rem' }}>{estDeplie ? '▲' : '▼'}</span>
                                       </button>
 
@@ -4361,7 +4526,8 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                                     </div>
                                   );
                                 })()}
-                              </td>                    
+                              </td>
+                    
                               <td>
                                 <div className="dropdown-action-container" style={{ position: 'relative' }}>
                                   <button 
@@ -4930,9 +5096,10 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                           style={{ height: '36px', padding: '0 8px', borderRadius: '4px', border: '1px solid #dadce0', background: 'var(--bg-card)', cursor: 'pointer' }}
                         >
                           <option value="Tous">Statut : Tous</option>
-                          <option value="EN_TRAITEMENT">En traitement</option>
+                          <option value="EN_ATTENTE">En attente</option>
                           <option value="EN_COURS">En cours</option>
                           <option value="TERMINER">Terminer</option>
+                          <option value="RETIRE">Reçu</option>
                         </select>
 
                       </div>
@@ -4960,7 +5127,7 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                         <tr>
                           <th style={{ width: '40px', textAlign: 'center' }}>
                             {(() => {
-                              const statutsVerrouilles = ['EN_COURS', 'TERMINER', 'OBTENU'];
+                              const statutsVerrouilles = ['EN_COURS', 'TERMINER', 'TERMINÉ', 'OBTENU', 'RETIRE'];
                               const selectionnables = (demandesFiltrees || []).filter(
                                 (d) => !statutsVerrouilles.includes((d.statut || "").toUpperCase())
                               );
@@ -5004,7 +5171,7 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                       <tbody>
                         {!demandesFiltrees || demandesFiltrees.length === 0 ? (
                           <tr>
-                            <td colSpan="8" className="no-entries" style={{ padding: '2rem', textAlign: 'center', color: '#5f6368' }}>
+                            <td colSpan="8" className="no-entries" style={{ padding: '2rem', textAlign: 'center', color: 'var(--text-secondary, #5f6368)' }}>
                               Aucune demande de titre ne correspond aux critères de recherche.
                             </td>
                           </tr>
@@ -5015,20 +5182,21 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                             const docAffiche = dem.type_document || dem.type || "NON SPÉCIFIÉ";
                             const centreAffiche = dem.centre_examen || dem.centre || "Bureau Central";
                             const dateAffiche = dem.date_depot || dem.date_demande || "En cours";
-                            const statutAffiche = (dem.statut || "EN_ATTENTE").toString().toUpperCase();
+                            const statutAffiche = (dem.statut || "EN_ATTENTE").toString().toUpperCase().trim();
 
-                            const estVerrouille = ['EN_COURS', 'TERMINER', 'OBTENU'].includes(statutAffiche);
-                            
+                            const estVerrouille = ['EN_COURS', 'TERMINER', 'TERMINÉ', 'OBTENU', 'RETIRE'].includes(statutAffiche);
+                            const estTermine = statutAffiche === 'TERMINER' || statutAffiche === 'TERMINÉ';
+                            const estDejaRecu = statutAffiche === 'RETIRE';
+
                             const idDemUnique = dem.id_demande || dem.id || index;
                             const isCochee = (demandesListeCochees || []).includes(idDemUnique);
 
                             return (
-                              <tr key={idDemUnique} style={{ backgroundColor: isCochee ? '#f8f9fa' : 'transparent' }}>
-                                
+                              <tr key={idDemUnique} className={isCochee ? 'row-selected' : ''}>
                                 <td style={{ textAlign: 'center', verticalAlign: 'middle' }}>
                                   <input
                                     type="checkbox"
-                                    disabled={estVerrouille} 
+                                    disabled={estVerrouille}
                                     checked={isCochee}
                                     onChange={(e) => {
                                       if (e.target.checked) {
@@ -5037,56 +5205,111 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                                         setDemandesListeCochees(prev => (prev || []).filter(id => id !== idDemUnique));
                                       }
                                     }}
-                                    style={{ 
+                                    style={{
                                       cursor: estVerrouille ? 'not-allowed' : 'pointer',
                                       transform: 'scale(1.1)'
                                     }}
                                   />
                                 </td>
 
-                                <td style={{fontSize: '0.8rem', fontWeight: '500'}}><strong>{matriculeAffiche}</strong></td>
+                                <td style={{ fontSize: '0.8rem', fontWeight: '500' }}><strong>{matriculeAffiche}</strong></td>
                                 <td style={{ fontWeight: '600', fontSize: '0.8rem' }}>{nomAffiche}</td>
-                                <td><span style={{ fontWeight: 600, color: '#002f6c' }}>{docAffiche}</span></td>
-                                <td title={centreAffiche} style={{ fontWeight: '600', fontSize: '0.8rem', maxWidth: '40px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{centreAffiche}</td>
+                                <td><span style={{ fontWeight: 600, color: '#0284c7' }}>{docAffiche}</span></td>
+                                <td title={centreAffiche} style={{ fontWeight: '600', fontSize: '0.8rem', maxWidth: '120px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                  {centreAffiche}
+                                </td>
                                 <td>{dateAffiche}</td>
-                                
+
                                 <td>
                                   {(() => {
+                                    if (estDejaRecu) {
+                                      return <span className="status-badge" style={{ padding: '4px 10px', borderRadius: '6px', fontWeight: 700, fontSize: '0.82rem', backgroundColor: '#dcfce7', color: '#15803d', border: '1px solid #86efac' }}>🤝 Reçu</span>;
+                                    }
                                     if (statutAffiche === 'OBTENU') {
-                                      return <span className="status-badge" style={{ padding: '4px 8px', borderRadius: '4px', fontWeight: 600, fontSize: '0.85rem', backgroundColor: '#b0b2b4', color: '#137333' }}>🎓 Obtenu</span>;
+                                      return <span className="status-badge" style={{ padding: '4px 8px', borderRadius: '4px', fontWeight: 600, fontSize: '0.85rem', backgroundColor: '#e6f4ea', color: '#137333' }}>🎓 Obtenu</span>;
                                     }
                                     if (statutAffiche === 'EN_COURS') {
-                                      return <span className="status-badge" style={{ padding: '4px 8px', borderRadius: '4px', fontWeight: 600, fontSize: '0.85rem', backgroundColor: '#b0b2b4', color: '#b06000' }}>⏳ En cours</span>;
+                                      return <span className="status-badge" style={{ padding: '4px 8px', borderRadius: '4px', fontWeight: 600, fontSize: '0.85rem', backgroundColor: '#fef3c7', color: '#b45309' }}>⏳ En cours</span>;
                                     }
                                     if (statutAffiche === 'EN_TRAITEMENT') {
-                                      return <span className="status-badge" style={{ padding: '4px 8px', borderRadius: '4px', fontWeight: 600, fontSize: '0.85rem', backgroundColor: '#b0b2b4', color: '#1a73e8' }}>⏳ En traitement</span>;
+                                      return <span className="status-badge" style={{ padding: '4px 8px', borderRadius: '4px', fontWeight: 600, fontSize: '0.85rem', backgroundColor: '#e0f2fe', color: '#0369a1' }}>⏳ En traitement</span>;
                                     }
-                                    if (statutAffiche === 'TERMINER') {
-                                      return <span className="status-badge" style={{ padding: '4px 8px', borderRadius: '4px', fontWeight: 600, fontSize: '0.85rem', backgroundColor: '#b0b2b4', color: '#137333' }}>✅ Terminer</span>;
+                                    if (estTermine) {
+                                      return <span className="status-badge" style={{ padding: '4px 8px', borderRadius: '4px', fontWeight: 600, fontSize: '0.85rem', backgroundColor: '#d1fae5', color: '#047857' }}>✅ Terminer</span>;
                                     }
-                                    if (statutAffiche === 'RECU' || statutAffiche === 'EN_ATTENTE') {
-                                      return <span className="status-badge" style={{ padding: '4px 8px', borderRadius: '4px', fontWeight: 600, fontSize: '0.85rem', backgroundColor: '#b0b2b4', color: '#616161', border: '1px solid #dadce0' }}>⏳ En attente</span>;
-                                    }
-                                    return <span className="status-badge" style={{ padding: '4px 8px', borderRadius: '4px', fontWeight: 600, fontSize: '0.85rem', backgroundColor: '#b0b2b4', color: '#616161' }}>⏳ En attente</span>;
+                                    return <span className="status-badge" style={{ padding: '4px 8px', borderRadius: '4px', fontWeight: 600, fontSize: '0.85rem', backgroundColor: '#f1f5f9', color: '#475569', border: '1px solid #cbd5e1' }}>⏳ En attente</span>;
                                   })()}
                                 </td>
 
                                 <td style={{ textAlign: 'center' }}>
-                                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '5px' }}>
-                                    
-                                    
-                                    <span style={{ cursor: 'pointer', fontWeight: 'bold' }} onClick={(e) => { e.stopPropagation(); setOpenMenuId(openMenuId === idDemUnique ? null : idDemUnique); }}>⋮</span>
+                                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}>
+                                    <button
+                                      type="button"
+                                      disabled={!estTermine}
+                                      onClick={() => {
+                                        if (!estTermine) return;
+                                        setModalRemiseDemande(dem);
+                                      }}
+                                      title={
+                                        estDejaRecu
+                                          ? "Titre déjà remis au candidat"
+                                          : !estTermine
+                                          ? "Disponible uniquement lorsque le statut est Terminé"
+                                          : "Confirmer la remise en main propre (Vérification CIN)"
+                                      }
+                                      style={{
+                                        backgroundColor: estDejaRecu ? '#dcfce7' : estTermine ? '#118a62' : '#e2e8f0',
+                                        color: estDejaRecu ? '#15803d' : estTermine ? '#ffffff' : '#94a3b8',
+                                        border: 'none',
+                                        borderRadius: '5px',
+                                        padding: '5px 10px',
+                                        fontSize: '0.78rem',
+                                        fontWeight: '700',
+                                        cursor: estTermine ? 'pointer' : 'not-allowed',
+                                        opacity: estTermine || estDejaRecu ? 1 : 0.65,
+                                        transition: 'all 0.15s ease',
+                                      }}
+                                    >
+                                      {estDejaRecu ? '✅ Reçu' : '🤝 Reçu'}
+                                    </button>
+
+                                    <button
+                                      type="button"
+                                      disabled={!estDejaRecu}
+                                      onClick={() => {
+                                        if (!estDejaRecu) return;
+                                        handleSupprimerUneDemande(dem);
+                                      }}
+                                      title={
+                                        estDejaRecu
+                                          ? "Supprimer cette demande déjà retirée par le candidat"
+                                          : "Suppression verrouillée : le candidat n'a pas encore retiré son document"
+                                      }
+                                      style={{
+                                        backgroundColor: estDejaRecu ? '#fee2e2' : '#e2e8f0',
+                                        color: estDejaRecu ? '#dc2626' : '#94a3b8',
+                                        border: estDejaRecu ? '1px solid #fecaca' : '1px solid #cbd5e1',
+                                        borderRadius: '5px',
+                                        padding: '5px 8px',
+                                        fontSize: '0.78rem',
+                                        fontWeight: '700',
+                                        cursor: estDejaRecu ? 'pointer' : 'not-allowed',
+                                        opacity: estDejaRecu ? 1 : 0.6,
+                                        transition: 'all 0.15s ease',
+                                      }}
+                                    >
+                                      🗑️
+                                    </button>
+
                                   </div>
                                 </td>
-
                               </tr>
                             );
                           })
                         )}
                       </tbody>
-
-
                     </table>
+
                   </div>
                 </div>
               </div>
@@ -5208,12 +5431,9 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                                 type="button"
                                 className="btn-valider-import"
                                 style={{ backgroundColor: '#1a73e8', color: '#ffffff', border: 'none', borderRadius: '4px', padding: '6px 12px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.85rem' }}
-                                onClick={() => {
-                                  if (typeof setSelectedDemande === 'function') setSelectedDemande(dem);
-                                  if (typeof setShowTraiteModal === 'function') setShowTraiteModal(true);
-                                }}
+                                
                               >
-                                📥 Prendre en charge
+                                📥 Prendre
                               </button>
                             </td>
                           </tr>
@@ -5278,6 +5498,7 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                       <option value=""> Tous les Statuts</option>
                       <option value="EN_COURS">⏳ En cours</option>
                       <option value="TERMINER">✅ Terminé</option>
+                      <option value="RETIRE">🤝 Retiré</option>
                     </select>
                   </div>
                 </div>
@@ -5329,7 +5550,7 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                     const docType = String(d.type_document || d.document || '').toUpperCase();
                     const statut = String(d.statut || '').toUpperCase();
                     const estAttestation = docType.includes('ATTESTATION');
-                    const estEnvoyeEnTraitement = !['EN ATTENTE', 'EN_ATTENTE', 'REJETÉE', 'REJETEE', 'OBTENU'].includes(statut);
+                    const estEnvoyeEnTraitement = ['EN_COURS', 'EN_TRAITEMENT', 'TERMINER', 'TERMINÉ', 'RETIRE'].includes(statut);
                     if (!estAttestation || !estEnvoyeEnTraitement) return false;
 
                     const matriculeDem = String(d.im_apprenant || d.im || d.matricule || '').trim().toUpperCase();
@@ -5353,7 +5574,7 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                   const idsEditables = attestationsEnTraitement
                     .filter((demande) => {
                       const st = String(demande.statut || '').toUpperCase().trim();
-                      return st !== 'TERMINER' && st !== 'TERMINÉ';
+                      return !['TERMINER', 'TERMINÉ', 'OBTENU', 'RETIRE', 'RETIRÉ'].includes(st);
                     })
                     .map((demande) => {
                       const matriculeDem = String(demande.im_apprenant || demande.im || demande.matricule || '').trim().toUpperCase();
@@ -5402,42 +5623,45 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                               const examTrouve = catalogueExamens.find((ex) => Number(ex.id_examen ?? ex.id) === Number(idExamApp));
                               const examenAffiche = demande.nom_examen || demande.examen || apprenantLie?.nom_examen || apprenantLie?.nom_exam || apprenantLie?.examen || examTrouve?.nom_exam || examTrouve?.nom_examen || 'Non spécifié';
 
-                              const stActuel = String(demande.statut || '').toUpperCase();
-                              const estDejaEdite = ['TERMINER', 'TERMINÉ', 'OBTENU'].includes(stActuel);
-                              const estCoche = Boolean(idApp && attestationsCochesIds.includes(idApp));
+                              const stActuel = String(demande.statut || '').toUpperCase().trim();
+                              const estRetire = stActuel === 'RETIRE' || stActuel === 'RETIRÉ';
+                              const estDejaEdite = ['TERMINER', 'TERMINÉ', 'OBTENU', 'RETIRE', 'RETIRÉ'].includes(stActuel);
+                              const estCoche = Boolean(idApp && !estDejaEdite && attestationsCochesIds.includes(idApp));
 
                               return (
                                 <tr key={demande.id_demande ?? demande.id} style={{ backgroundColor: estCoche ? '#f1f6fe' : 'transparent' }}>
                                   <td style={{ textAlign: 'center' }}>
                                     <input
                                       type="checkbox"
-                                      disabled={!idApp}
+                                      disabled={!idApp || estDejaEdite}
                                       checked={estCoche}
                                       onChange={(e) => {
-                                        if (!idApp) return;
-                                        setAttestationsCochesIds((prev) => e.target.checked ? [...prev, idApp] : prev.filter((id) => id !== idApp));
+                                        if (!idApp || estDejaEdite) return;
+                                        setAttestationsCochesIds((prev) => (e.target.checked ? [...prev, idApp] : prev.filter((id) => id !== idApp)));
                                       }}
-                                      style={{ cursor: idApp ? 'pointer' : 'not-allowed', transform: 'scale(1.1)' }}
+                                      style={{ cursor: !idApp || estDejaEdite ? 'not-allowed' : 'pointer', transform: 'scale(1.1)' }}
                                     />
+
                                   </td>
                                   <td style={{ fontSize: '0.8rem', fontWeight: '600' }}><strong>{matriculeDem || 'N/A'}</strong></td>
                                   <td style={{ fontWeight: '700', fontSize: '0.8rem' }}>{nomAffiche}</td>
                                   <td style={{ maxWidth: '40px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: '#002f6c' }} title={examenAffiche}><strong>{examenAffiche}</strong></td>
                                   <td>
-                                    <span
-                                      className="status-badge"
-                                      style={{
-                                        padding: '4px 10px',
-                                        borderRadius: '12px',
-                                        fontWeight: 'bold',
-                                        fontSize: '0.78rem',
-                                        backgroundColor: estDejaEdite ? '#b0b2b4' : '#e8f0fe',
-                                        color: estDejaEdite ? '#137333' : '#1a73e8'
-                                      }}
-                                    >
-                                      {estDejaEdite ? '✅ Terminé' : demande.statut}
-                                    </span>
+                                    {estRetire ? (
+                                      <span className="status-badge" style={{ padding: '4px 10px', borderRadius: '12px', backgroundColor: '#dcfce7', color: '#15803d', fontWeight: '700', fontSize: '0.78rem' }}>
+                                        🤝 Retiré
+                                      </span>
+                                    ) : estDejaEdite ? (
+                                      <span className="status-badge" style={{ padding: '4px 10px', borderRadius: '12px', backgroundColor: '#d1fae5', color: '#047857', fontWeight: '700', fontSize: '0.78rem' }}>
+                                        ✅ Terminé
+                                      </span>
+                                    ) : (
+                                      <span className="status-badge" style={{ padding: '4px 10px', borderRadius: '12px', backgroundColor: '#fef3c7', color: '#b45309', fontWeight: '700', fontSize: '0.78rem' }}>
+                                        ⏳ En cours
+                                      </span>
+                                    )}
                                   </td>
+
                                   <td style={{ textAlign: 'center' }}>
                                     <div style={{ display: 'inline-flex', gap: '8px', alignItems: 'center' }}>
                                       <button
@@ -5455,28 +5679,40 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                                           fontSize: '0.8rem'
                                         }}
                                       >
-                                        {estDejaEdite ? '🔒 Déjà éditée' : '🖨️ Editer pdf'}
+                                        {estRetire ? '🤝 Déjà retiré' : estDejaEdite ? '🔒 Déjà éditée' : '🖨️ Editer pdf'}
                                       </button>
 
                                       <button
                                         type="button"
-                                        onClick={() => handleSupprimerTraitementAttestation(demande, idApp)}
-                                        title="Retirer de la liste de traitement"
+                                        disabled={!estRetire}
+                                        onClick={() => {
+                                          if (!estRetire) return;
+                                          handleSupprimerTraitementAttestation(demande, idApp);
+                                        }}
+                                        title={
+                                          estRetire
+                                            ? "Archiver ce dossier déjà retiré par le candidat"
+                                            : "Suppression verrouillée : le candidat n'a pas encore retiré son document"
+                                        }
                                         style={{
-                                          backgroundColor: '#d93025',
-                                          color: '#ffffff',
+                                          backgroundColor: estRetire ? '#d93025' : '#e2e8f0',
+                                          color: estRetire ? '#ffffff' : '#94a3b8',
                                           border: 'none',
                                           borderRadius: '4px',
                                           padding: '6px 10px',
-                                          cursor: 'pointer',
+                                          cursor: estRetire ? 'pointer' : 'not-allowed',
+                                          opacity: estRetire ? 1 : 0.6,
                                           fontWeight: 'bold',
-                                          fontSize: '0.8rem'
+                                          fontSize: '0.8rem',
+                                          transition: 'all 0.15s ease',
                                         }}
                                       >
                                         🗑️
                                       </button>
+
                                     </div>
                                   </td>
+
                                 </tr>
                               );
                             })
@@ -5564,6 +5800,7 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                       <option value=""> Tous les Statuts</option>
                       <option value="EN_COURS">⏳ En cours</option>
                       <option value="TERMINER">✅ Terminé</option>
+                      <option value="RETIRE">🤝 Retiré</option>
                     </select>
                   </div>
                 </div>
@@ -5637,7 +5874,7 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                     const docType = String(d.type_document || d.document || '').toUpperCase();
                     const statut = String(d.statut || '').toUpperCase();
                     const estReleve = docType.includes('RELEVE') || docType.includes('NOTE');
-                    const estEnvoyeEnTraitement = !['EN ATTENTE', 'EN_ATTENTE', 'REJETÉE', 'REJETEE', 'OBTENU'].includes(statut);
+                    const estEnvoyeEnTraitement = ['EN_COURS', 'EN_TRAITEMENT', 'TERMINER', 'TERMINÉ', 'RETIRE'].includes(statut);
                     if (!estReleve || !estEnvoyeEnTraitement) return false;
 
                     const matriculeDem = String(d.im_apprenant || d.im || d.matricule || '').trim().toUpperCase();
@@ -5662,7 +5899,7 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                   const idsEditables = relevesEnTraitement
                     .filter((demande) => {
                       const st = String(demande.statut || '').toUpperCase().trim();
-                      return st !== 'TERMINER' && st !== 'TERMINÉ';
+                      return !['TERMINER', 'TERMINÉ', 'OBTENU', 'RETIRE', 'RETIRÉ'].includes(st);
                     })
                     .map((demande) => {
                       const matriculeDem = String(demande.im_apprenant || demande.im || demande.matricule || '').trim().toUpperCase();
@@ -5682,16 +5919,11 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                               <input
                                 type="checkbox"
                                 disabled={idsEditables.length === 0}
-                                checked={idsEditables.length > 0 && relevesCochesIds.length === idsEditables.length}
-                                onChange={(e) => {
-                                  if (e.target.checked) {
-                                    setRelevesCochesIds(idsEditables);
-                                  } else {
-                                    setRelevesCochesIds([]);
-                                  }
-                                }}
+                                checked={idsEditables.length > 0 && idsEditables.every((id) => relevesCochesIds.includes(id))}
+                                onChange={(e) => setRelevesCochesIds(e.target.checked ? [...new Set(idsEditables)] : [])}
                                 style={{ cursor: idsEditables.length === 0 ? 'not-allowed' : 'pointer', transform: 'scale(1.1)' }}
                               />
+
                             </th>
                             <th>Numéro d'inscription</th>
                             <th>Nom et Prénoms</th>
@@ -5728,9 +5960,10 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                                 || examTrouve?.nom_examen
                                 || 'Non spécifié';
 
-                              const stActuel = String(demande.statut || '').toUpperCase();
-                              const estDejaEdite = ['TERMINER', 'TERMINÉ', 'OBTENU'].includes(stActuel);
-                              const estCoche = !estDejaEdite && Boolean(idApp) && relevesCochesIds.includes(idApp);
+                              const stActuel = String(demande.statut || '').toUpperCase().trim();
+                              const estRetire = stActuel === 'RETIRE' || stActuel === 'RETIRÉ';
+                              const estDejaEdite = ['TERMINER', 'TERMINÉ', 'OBTENU', 'RETIRE', 'RETIRÉ'].includes(stActuel);
+                              const estCoche = Boolean(idApp && !estDejaEdite && relevesCochesIds.includes(idApp));
 
                               return (
                                 <tr key={demande.id_demande ?? demande.id} style={{ backgroundColor: estCoche ? '#f1f6fe' : 'transparent' }}>
@@ -5742,46 +5975,40 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                                       onChange={(e) => {
                                         if (!idApp || estDejaEdite) return;
                                         if (e.target.checked) {
-                                          setRelevesCochesIds((prev) => [...prev, idApp]);
+                                          setRelevesCochesIds((prev) => (prev.includes(idApp) ? prev : [...prev, idApp]));
                                         } else {
                                           setRelevesCochesIds((prev) => prev.filter((id) => id !== idApp));
                                         }
                                       }}
-                                      style={{ cursor: (!idApp || estDejaEdite) ? 'not-allowed' : 'pointer', transform: 'scale(1.1)' }}
+                                      style={{ cursor: !idApp || estDejaEdite ? 'not-allowed' : 'pointer', transform: 'scale(1.1)' }}
                                     />
+
                                   </td>
                                   <td style={{ fontSize: '0.8rem', fontWeight: '600' }}><strong>{matriculeDem || 'N/A'}</strong></td>
                                   <td style={{ fontWeight: '700', fontSize: '0.8rem' }}>{nomAffiche}</td>
                                   <td style={{ maxWidth: '40px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: '#002f6c' }} title={examenAffiche}><strong>{examenAffiche}</strong></td>
                                   <td>
-                                    {(() => {
-                                      const st = String(demande.statut || '').toUpperCase();
-                                      const estTermine = st === 'TERMINER' || st === 'TERMINÉ' || st === 'PRETE';
-                                      return (
-                                        <span
-                                          className="status-badge"
-                                          style={{
-                                            padding: '4px 10px',
-                                            borderRadius: '12px',
-                                            fontWeight: 'bold',
-                                            fontSize: '0.78rem',
-                                            backgroundColor: estTermine ? '#e6f4ea' : '#e8f0fe',
-                                            color: estTermine ? '#137333' : '#1a73e8'
-                                          }}
-                                        >
-                                          {estTermine ? '✅ Terminé' : demande.statut}
-                                        </span>
-                                      );
-                                    })()}
+                                    {estRetire ? (
+                                      <span className="status-badge" style={{ padding: '4px 10px', borderRadius: '12px', backgroundColor: '#dcfce7', color: '#15803d', fontWeight: '700', fontSize: '0.78rem' }}>
+                                        🤝 Retiré
+                                      </span>
+                                    ) : estDejaEdite ? (
+                                      <span className="status-badge" style={{ padding: '4px 10px', borderRadius: '12px', backgroundColor: '#d1fae5', color: '#047857', fontWeight: '700', fontSize: '0.78rem' }}>
+                                        ✅ Terminé
+                                      </span>
+                                    ) : (
+                                      <span className="status-badge" style={{ padding: '4px 10px', borderRadius: '12px', backgroundColor: '#fef3c7', color: '#b45309', fontWeight: '700', fontSize: '0.78rem' }}>
+                                        ⏳ En cours
+                                      </span>
+                                    )}
                                   </td>
 
                                   <td style={{ textAlign: 'center' }}>
-                                    <div style={{ display: 'inline-flex', gap: '8px' }}>
+                                    <div style={{ display: 'inline-flex', gap: '8px', alignItems: 'center' }}>
                                       <button
                                         type="button"
                                         disabled={!idApp || estDejaEdite}
-                                        onClick={() => telechargerReleveNotesPDF(idApp, matriculeDem, demande.id_demande ?? demande.id)}
-                                        title={estDejaEdite ? "Relevé de notes déjà édité (limité à 1 seul exemplaire)" : "Générer le relevé PDF"}
+                                        onClick={() => telechargerRelevePDF(idApp, matriculeDem, demande.id_demande ?? demande.id)}
                                         style={{
                                           backgroundColor: estDejaEdite ? '#e0e0e0' : '#002f6c',
                                           color: estDejaEdite ? '#757575' : '#ffffff',
@@ -5793,31 +6020,38 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                                           fontSize: '0.8rem'
                                         }}
                                       >
-                                        {estDejaEdite ? '🔒 Déjà édité' : '🖨️ Editer pdf'}
+                                        {estRetire ? '🤝 Déjà retiré' : estDejaEdite ? '🔒 Déjà éditée' : '🖨️ Editer pdf'}
                                       </button>
+
 
                                       <button
                                         type="button"
-                                        onClick={() => handleSupprimerTraitementReleve(demande, idApp)}
-                                        title="Retirer de la liste de traitement"
+                                        disabled={!estRetire}
+                                        onClick={() => {
+                                          if (!estRetire) return;
+                                          handleSupprimerTraitementReleve(demande, idApp);
+                                        }}
+                                        title={
+                                          estRetire
+                                            ? "Archiver ce dossier déjà retiré par le candidat"
+                                            : "Suppression verrouillée : le candidat n'a pas encore retiré son document"
+                                        }
                                         style={{
-                                          backgroundColor: '#d93025',
-                                          color: '#ffffff',
+                                          backgroundColor: estRetire ? '#d93025' : '#e2e8f0',
+                                          color: estRetire ? '#ffffff' : '#94a3b8',
                                           border: 'none',
                                           borderRadius: '4px',
-                                          padding: '6px 12px',
-                                          cursor: 'pointer',
+                                          padding: '6px 10px',
+                                          cursor: estRetire ? 'pointer' : 'not-allowed',
+                                          opacity: estRetire ? 1 : 0.6,
                                           fontWeight: 'bold',
                                           fontSize: '0.8rem',
-                                          display: 'inline-flex',
-                                          alignItems: 'center',
-                                          gap: '4px'
+                                          transition: 'all 0.15s ease',
                                         }}
-                                        onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#e69999'; }}
-                                        onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = '#d93025'; }}
                                       >
-                                        🗑️ 
+                                        🗑️
                                       </button>
+
                                     </div>
                                   </td>
                                 </tr>
@@ -5919,29 +6153,26 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                     <thead>
                       <tr>
                         <th style={{ width: '40px', textAlign: 'center' }}>
-                          <input
-                            type="checkbox"
-                            checked={
-                              (() => {
-                                const lignesSelectionnables = (diplomesTraitesFiltres || [])
-                                  .filter(d => (d.statut || "").toUpperCase() !== 'OBTENU');
-                                
-                                return lignesSelectionnables.length > 0 && 
-                                  (diplomesCoches || []).length === lignesSelectionnables.length;
-                              })()
-                            }
-                            onChange={(e) => {
-                              if (e.target.checked) {
-                                const idsSelectionnables = (diplomesTraitesFiltres || [])
-                                  .filter(d => (d.statut || "").toUpperCase() !== 'OBTENU')
-                                  .map(d => d.id_demande ?? d.id);
-                                setDiplomesCoches(idsSelectionnables);
-                              } else {
-                                setDiplomesCoches([]);
-                              }
-                            }}
-                            style={{ cursor: 'pointer', transform: 'scale(1.1)' }}
-                          />
+                          {(() => {
+                            const statutsVerrouilles = ['TERMINER', 'TERMINÉ', 'OBTENU', 'RETIRE', 'RETIRÉ'];
+                            const lignesSelectionnables = (diplomesTraitesFiltres || []).filter(
+                              (d) => !statutsVerrouilles.includes(String(d.statut || '').toUpperCase().trim())
+                            );
+                            const idsSelectionnables = lignesSelectionnables.map((d) => d.id_demande ?? d.id);
+                            const toutCoche =
+                              idsSelectionnables.length > 0 &&
+                              idsSelectionnables.every((id) => (diplomesCoches || []).includes(id));
+
+                            return (
+                              <input
+                                type="checkbox"
+                                disabled={idsSelectionnables.length === 0}
+                                checked={toutCoche}
+                                onChange={(e) => setDiplomesCoches(e.target.checked ? [...new Set(idsSelectionnables)] : [])}
+                                style={{ cursor: idsSelectionnables.length === 0 ? 'not-allowed' : 'pointer', transform: 'scale(1.1)' }}
+                              />
+                            );
+                          })()}
                         </th>
                         <th>N° d'inscription</th>
                         <th>Nom et Prénoms</th>
@@ -5963,9 +6194,13 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                         }
 
                         return fluxFiltre.map((dem, index) => {
-                          const statutAffiche = (dem.statut || "EN_COURS").toString().toUpperCase();
+                          const statutAffiche = (dem.statut || 'EN_COURS').toString().toUpperCase().trim();
+                          const estRetire = statutAffiche === 'RETIRE' || statutAffiche === 'RETIRÉ';
+                          const estTermine = ['TERMINER', 'TERMINÉ', 'OBTENU'].includes(statutAffiche);
+                          const estVerrouille = estRetire || estTermine;
                           const idDemUnique = dem.id_demande ?? dem.id ?? index;
-                          const isDemCochee = (diplomesCoches || []).includes(idDemUnique);
+                          const isDemCochee = !estVerrouille && (diplomesCoches || []).includes(idDemUnique);
+
 
                           const cibleApprenant = (apprenants || []).find(app => 
                             String(app.im_apprenant).trim() === String(dem.im_apprenant).trim()
@@ -5984,22 +6219,35 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                               : cibleApprenant.date_naiss;
                           }
 
+                          const examTrouve = (listeExamens || []).find(
+                            (ex) => String(ex.id_examen ?? ex.id) === String(cibleApprenant?.examen_id ?? dem.examen_id)
+                          );
+                          const nomExamenAffiche =
+                            examTrouve?.nom_exam ||
+                            examTrouve?.nom_examen ||
+                            cibleApprenant?.nom_exam ||
+                            cibleApprenant?.nom_examen ||
+                            dem.nom_examen ||
+                            "B.E.P";
+
+
                           return (
                             <tr key={idDemUnique} style={{ backgroundColor: isDemCochee ? '#f8f9fa' : 'transparent' }}>
                               <td style={{ textAlign: 'center' }}>
                                 <input
                                   type="checkbox"
-                                  disabled={statutAffiche === 'OBTENU'} 
-                                  checked={(diplomesCoches || []).includes(idDemUnique)}
+                                  disabled={estVerrouille}
+                                  checked={isDemCochee}
                                   onChange={(e) => {
+                                    if (estVerrouille) return;
                                     if (e.target.checked) {
-                                      setDiplomesCoches(prev => [...(prev || []), idDemUnique]);
+                                      setDiplomesCoches(prev => (prev.includes(idDemUnique) ? prev : [...(prev || []), idDemUnique]));
                                     } else {
                                       setDiplomesCoches(prev => (prev || []).filter(id => id !== idDemUnique));
                                     }
                                   }}
                                   style={{ 
-                                    cursor: statutAffiche === 'OBTENU' ? 'not-allowed' : 'pointer',
+                                    cursor: estVerrouille ? 'not-allowed' : 'pointer',
                                     transform: 'scale(1.1)' 
                                   }}
                                 />
@@ -6007,44 +6255,35 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                               <td style={{ fontWeight: '700', fontSize: '0.75rem'}}><strong>{dem.im_apprenant}</strong></td>
                               <td style={{ fontWeight: '600', fontSize: '0.8rem' }}>{cibleApprenant?.nom_apprenant || dem.nom_complet} {cibleApprenant?.prenom_apprenant || ""}</td>
                               <td>{dateNaissance} à <span style={{ textTransform: 'uppercase', fontSize: '0.7rem' }}>{cibleApprenant?.lieu_naiss || "Ambositra"}</span></td>
-                              <td><span style={{ textTransform: 'uppercase', fontWeight: 600 }}>{cibleApprenant?.examen_id || "B.E.P"}</span> ({cibleApprenant?.session || dem.session || "N/A"})</td>
-                              <td style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap'}}><strong>{nomEtab}</strong><br/><small style={{ fontSize: '0.6rem', color: '#5f6368', fontStyle: 'italic' }}>{nomSec}</small></td>
-                              <td><strong style={{ fontWeight: '600', fontSize: '0.75rem', maxWidth: '40px',fontWeight: '700', fontSize: '0.75rem', maxWidth: '40px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: '#3c4043' }}>{nomFil}</strong><br/><small style={{ fontSize: '0.6rem', color: '#5f6368', fontStyle: 'italic' }}>{nomMet}</small></td>
-                              <td><em style={{ color: 'var(--primary-color)', fontWeight: 600, fontSize: '0.75rem' }}>{cibleApprenant?.mention || 'Passable'}</em></td>                      
+                              <td><span style={{ fontSize: '0.7rem',fontWeight: '600',overflow: 'hidden', color: '#002f6c' }} title={nomExamenAffiche} >{nomExamenAffiche}</span> ({cibleApprenant?.session || dem.session || "N/A"})</td>
+                              <td style={{ fontWeight: '600',fontSize: '0.6rem',overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap'}}><strong>{nomEtab}</strong><br/><small style={{ fontSize: '0.6rem', color: '#5f6368', fontStyle: 'italic' }}>{nomSec}</small></td>
+                              <td><strong style={{ fontWeight: '700', fontSize: '0.7rem', maxWidth: '40px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: '#2c4050' }}>{nomFil}</strong><br/><small style={{ fontSize: '0.6rem', color: '#5f6368', fontStyle: 'italic' }}>{nomMet}</small></td>
+                              <td><em style={{ color: 'var(--primary-color)', fontWeight: 600, fontSize: '0.7rem' }}>{cibleApprenant?.mention || 'Passable'}</em></td>                      
                               <td style={{ textAlign: 'center', verticalAlign: 'middle' }}>
-                                {statutAffiche === 'OBTENU' && (
+                                {estRetire ? (
+                                  <span 
+                                    className="status-badge" 
+                                    style={{ padding: '6px 12px', borderRadius: '6px', fontWeight: '700', fontSize: '0.82rem', backgroundColor: '#dcfce7', color: '#15803d', border: '1px solid #86efac', display: 'inline-block' }}
+                                  >
+                                    🤝 Retiré
+                                  </span>
+                                ) : estTermine ? (
                                   <span 
                                     className="status-badge obtained" 
-                                    style={{ padding: '6px 12px', borderRadius: '4px', fontWeight: '700', fontSize: '0.85rem', backgroundColor: '#e6f4ea', color: '#137333', border: '1px solid #ceead6', display: 'inline-block' }}
+                                    style={{ padding: '6px 12px', borderRadius: '6px', fontWeight: '700', fontSize: '0.82rem', backgroundColor: '#e6f4ea', color: '#137333', border: '1px solid #ceead6', display: 'inline-block' }}
                                   >
-                                     Obtenu
+                                    ✅ Terminé
                                   </span>
-                                )}
-
-                                {statutAffiche === 'EN_COURS' && (
+                                ) : (
                                   <span 
                                     className="status-badge clickable-en-cours" 
-                                    onClick={() => handleBasculerStatutObtenu(dem)} 
-                                    title="Cliquez pour marquer ce diplôme comme Obtenu"
                                     style={{ 
-                                      padding: '6px 12px', borderRadius: '4px', fontWeight: '700', fontSize: '0.85rem',
+                                      padding: '6px 12px', borderRadius: '6px', fontWeight: '700', fontSize: '0.82rem',
                                       backgroundColor: '#fef7e0', color: '#b06000', border: '1px solid #fce8b2',
-                                      cursor: 'pointer', display: 'inline-block', transition: 'all 0.2s ease',
-                                      boxShadow: '0 1px 2px rgba(0,0,0,0.05)'
+                                      cursor: 'pointer', display: 'inline-block', transition: 'all 0.2s ease'
                                     }}
-                                    onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#fce8b2'; }}
-                                    onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = '#fef7e0'; }}
                                   >
-                                     Obtenu ?
-                                  </span>
-                                )}
-
-                                {(statutAffiche === 'EN_TRAITEMENT' || statutAffiche === 'EN_ATTENTE' || (statutAffiche !== 'EN_COURS' && statutAffiche !== 'OBTENU')) && (
-                                  <span 
-                                    className="status-badge in-treatment" 
-                                    style={{ padding: '6px 12px', borderRadius: '4px', fontWeight: '700', fontSize: '0.83rem', backgroundColor: '#e8f0fe', color: '#1a73e8', border: '1px solid #d2e3fc', display: 'inline-block' }}
-                                  >
-                                     En traitement
+                                    ⏳ En cours
                                   </span>
                                 )}
                               </td>
@@ -6055,7 +6294,7 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                     </tbody>
                   </table>
                 </div>
-                </div>
+              </div>
             </div>
           )}
 
@@ -6473,7 +6712,7 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
                   }}>
                     <div>
                       <h3 style={{ margin: 0, color: '#002f6c', fontSize: '1.15rem', fontWeight: '700' }}>
-                        📚 Programme & Matières : {selectedExamMatieres.nom_exam || selectedExamMatieres.nom_examen}
+                        📚 Programme et Matières : {selectedExamMatieres.nom_exam || selectedExamMatieres.nom_examen}
                       </h3>
                       <p style={{ margin: '4px 0 0 0', fontSize: '0.84rem', color: '#5f6368' }}>
                         Code officiel : <strong>EXAM-{selectedExamMatieres.id_examen ?? selectedExamMatieres.id}</strong> • {listeMatieresExam.length} matière(s) enregistrée(s)
@@ -9870,6 +10109,55 @@ const soumettreDemandeEnLigne = async (donneesFormulaire) => {
           </div>
         </div>
       )}
+
+      {modalRemiseDemande && (
+        <div className="modal-overlay" onClick={() => setModalRemiseDemande(null)}>
+          <div className="modal-box" style={{ maxWidth: '460px' }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h2>🤝 Confirmation de Retrait de Titre</h2>
+              <button type="button" className="btn-close-modal" onClick={() => setModalRemiseDemande(null)}>×</button>
+            </div>
+
+            <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              <p style={{ margin: 0, fontSize: '0.9rem' }}>
+                Veuillez vérifier l’identité du candidat avant de lui remettre son document officiel :
+              </p>
+
+              <div style={{ backgroundColor: 'var(--bg-input)', padding: '14px', borderRadius: '8px', border: '1px solid var(--border-color)', fontSize: '0.88rem', lineHeight: '1.7' }}>
+                <div><strong>Numéro d'inscription :</strong> {modalRemiseDemande.im_apprenant}</div>
+                <div><strong>Nom et Prénoms :</strong> {modalRemiseDemande.nom_complet}</div>
+                <div><strong>Document :</strong> {modalRemiseDemande.type_document}</div>
+                <div>
+                  <strong>Numéro CIN :</strong>{' '}
+                  {modalRemiseDemande.cin ? (
+                    <span style={{ color: '#118a62', fontWeight: '800', fontSize: '0.95rem', letterSpacing: '1px' }}>
+                      🪪 {modalRemiseDemande.cin}
+                    </span>
+                  ) : (
+                    <span style={{ color: 'var(--text-secondary)', fontStyle: 'italic' }}>
+                      Mineur (&lt; 18 ans) — Vérifier l’acte de naissance / carte scolaire
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <div className="modal-footer">
+              <button type="button" className="btn-table-action" onClick={() => setModalRemiseDemande(null)}>
+                Annuler
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmerRemiseCandidat}
+                style={{ backgroundColor: '#118a62', color: '#ffffff', border: 'none', borderRadius: '6px', padding: '9px 18px', fontWeight: '700', cursor: 'pointer' }}
+              >
+                ✅ Confirmer le retrait (Passer à Reçu)
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
 
 
 
