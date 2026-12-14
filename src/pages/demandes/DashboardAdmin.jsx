@@ -2676,7 +2676,7 @@ const chargerDemandes = async () => {
         "DIPLÔME";
 
       lignesAExporter.push({
-        'N° dinscription': dmd.im_apprenant || 'N/A',
+        "N° d'inscription": dmd.im_apprenant || 'N/A',
         'NOM': cibleApprenant?.nom_apprenant || dmd.nom_complet || 'INCONNU',
         'PRÉNOMS': cibleApprenant?.prenom_apprenant || '',
         'DATE DE NAISSANCE': cibleApprenant?.date_naiss || '',
