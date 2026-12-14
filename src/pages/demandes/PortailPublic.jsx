@@ -701,7 +701,7 @@ export default function PortailPublic() {
                   )}
                   {verifStatut.verifie && verifStatut.existe && (
                     <div style={{ fontSize: '0.78rem', color: '#118a62', fontWeight: '700', marginTop: '4px' }}>
-                      ✅ Candidat reconnu : {verifStatut.nomOfficiel} ({verifStatut.age} ans)
+                      ✅ Candidat reconnu : ({verifStatut.age} ans)
                     </div>
                   )}
                 </div>
@@ -723,7 +723,7 @@ export default function PortailPublic() {
                 {verifStatut.estMajeur && (
                   <div style={{ backgroundColor: '#f0fdf4', border: '1.5px solid #118a62', padding: '12px', borderRadius: '8px' }}>
                     <label style={{ display: 'block', marginBottom: '6px', fontWeight: '700', fontSize: '0.82rem', color: '#166534' }}>
-                      🪪 Numéro CIN (12 chiffres — Obligatoire{verifStatut.age ? ` : ${verifStatut.age} ans` : ''}) *
+                      🪪 Numéro CIN (12 chiffres — Obligatoire{verifStatut.age ? ` : ${verifStatut.age} ans` : ''}) 
                     </label>
                     <input
                       type="text"
